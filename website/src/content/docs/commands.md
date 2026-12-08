@@ -296,3 +296,18 @@ Update caldir and all installed providers to the latest version.
 ```bash
 caldir update
 ```
+
+## `caldir completions`
+
+Print a shell completion script for `bash`, `zsh`, `fish`, `elvish` or `powershell`.
+
+```bash
+# bash: add to ~/.bashrc
+source <(caldir completions bash)
+
+# zsh: add to ~/.zshrc
+source <(caldir completions zsh)
+
+# fish
+caldir completions fish > ~/.config/fish/completions/caldir.fish
+```

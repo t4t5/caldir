@@ -4,7 +4,7 @@ mod utils;
 
 use anyhow::{Result, bail};
 use caldir_core::Caldir;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use output::OutputFormat;
 
 #[derive(Parser)]
@@ -226,6 +226,11 @@ enum Commands {
     Doctor,
     #[command(about = "Update caldir and installed providers to the latest version")]
     Update,
+    #[command(about = "Print a shell completion script")]
+    Completions {
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
 }
 
 impl Commands {
@@ -256,9 +261,14 @@ async fn main() -> Result<()> {
         OutputFormat::Text
     };
 
-    // `update` doesn't touch the caldir, so dispatch it before loading anything.
-    if let Commands::Update = cli.command {
-        return commands::update::run().await;
+    // These don't touch the caldir, so dispatch them before loading anything.
+    match cli.command {
+        Commands::Update => return commands::update::run().await,
+        Commands::Completions { shell } => {
+            clap_complete::generate(shell, &mut Cli::command(), "caldir", &mut std::io::stdout());
+            return Ok(());
+        }
+        _ => {}
     }
 
     let mut caldir = Caldir::load()?;
@@ -358,7 +368,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Commands::Doctor => commands::doctor::run(&caldir),
-        Commands::Update => unreachable!("handled above"),
+        Commands::Update | Commands::Completions { .. } => unreachable!("handled above"),
     }
 }
 
