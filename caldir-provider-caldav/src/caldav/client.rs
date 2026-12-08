@@ -150,8 +150,8 @@ pub fn create_caldav_client(
 /// Resolve a server's CalDAV context path via its well-known URI (RFC 6764).
 ///
 /// Returns `None` when `/.well-known/caldav` does not redirect anywhere.
-/// Only follows redirects permitted by `is_safe_redirect` so credentials never
-/// leak to another origin or over a plaintext downgrade.
+/// Follows same-origin hops itself; a cross-origin `https://` hop is returned as
+/// the context URL, and anything else is refused.
 pub async fn find_well_known_context_url(
     base_url: &str,
     username: &str,
@@ -205,10 +205,19 @@ pub async fn find_well_known_context_url(
         let next: Uri = resolved
             .parse()
             .context("Well-known CalDAV redirect returned invalid Location URL")?;
-        if !is_safe_redirect(&current, &next) {
-            anyhow::bail!("Refusing to follow cross-origin or insecure well-known CalDAV redirect");
+        if is_safe_redirect(&current, &next) {
+            current = next;
+            continue;
         }
-        current = next;
+        // Custom domains often point at a hosted server; take an https target as
+        // the context without requesting it here.
+        if next
+            .scheme_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case("https"))
+        {
+            return Ok(Some(next.to_string()));
+        }
+        anyhow::bail!("Refusing to follow insecure well-known CalDAV redirect");
     }
 
     anyhow::bail!("Too many redirects resolving well-known CalDAV URL")

@@ -234,6 +234,38 @@ async fn does_not_forward_credentials_across_cross_origin_redirect() {
 }
 
 #[tokio::test]
+async fn well_known_accepts_cross_origin_https_target_without_requesting_it() {
+    use caldir_provider_caldav::caldav::find_well_known_context_url;
+
+    const TARGET: &str = "https://caldav.example.invalid/dav/";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let service = service_fn(|request: hyper::Request<Incoming>| async move {
+                let _ = request.into_body().collect().await;
+                Ok::<_, hyper::Error>(
+                    Response::builder()
+                        .status(301)
+                        .header("Location", TARGET)
+                        .body(Full::new(Bytes::new()))
+                        .unwrap(),
+                )
+            });
+            let _ = http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(socket), service)
+                .await;
+        }
+    });
+
+    let context = find_well_known_context_url(&url, "jane", "pw").await;
+    task.abort();
+
+    assert_eq!(context.unwrap().as_deref(), Some(TARGET));
+}
+
+#[tokio::test]
 async fn list_calendars_uses_single_propfind_and_filters_tasks() {
     use caldir_provider_caldav::caldav::ops::list_calendars_raw;
     use std::sync::{
