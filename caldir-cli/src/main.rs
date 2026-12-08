@@ -7,8 +7,6 @@ use caldir_core::Caldir;
 use clap::{CommandFactory, Parser, Subcommand};
 use output::OutputFormat;
 
-use std::io;
-
 #[derive(Parser)]
 #[command(name = "caldir-cli")]
 #[command(version)]
@@ -24,14 +22,6 @@ struct Cli {
     /// Provider response timeout (e.g. "30s", "2m")
     #[arg(long, global = true, value_parser = humantime::parse_duration)]
     timeout: Option<std::time::Duration>,
-}
-
-impl Cli {
-    fn generate_completion(shell: clap_complete::Shell) -> Result<()> {
-        let mut cmd = Cli::command();
-        clap_complete::generate(shell, &mut cmd, "caldir", &mut io::stdout());
-        Ok(())
-    }
 }
 
 #[derive(Subcommand)]
@@ -236,9 +226,8 @@ enum Commands {
     Doctor,
     #[command(about = "Update caldir and installed providers to the latest version")]
     Update,
-    #[command(about = "Generate shell completions")]
-    GenerateCompletion {
-        /// Shell Type
+    #[command(about = "Print a shell completion script")]
+    Completions {
         #[arg(value_enum)]
         shell: clap_complete::Shell,
     },
@@ -272,9 +261,14 @@ async fn main() -> Result<()> {
         OutputFormat::Text
     };
 
-    // `update` doesn't touch the caldir, so dispatch it before loading anything.
-    if let Commands::Update = cli.command {
-        return commands::update::run().await;
+    // These don't touch the caldir, so dispatch them before loading anything.
+    match cli.command {
+        Commands::Update => return commands::update::run().await,
+        Commands::Completions { shell } => {
+            clap_complete::generate(shell, &mut Cli::command(), "caldir", &mut std::io::stdout());
+            return Ok(());
+        }
+        _ => {}
     }
 
     let mut caldir = Caldir::load()?;
@@ -374,8 +368,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Commands::Doctor => commands::doctor::run(&caldir),
-        Commands::Update => unreachable!("handled above"),
-        Commands::GenerateCompletion { shell } => Cli::generate_completion(shell),
+        Commands::Update | Commands::Completions { .. } => unreachable!("handled above"),
     }
 }
 
