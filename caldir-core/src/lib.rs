@@ -23,7 +23,7 @@ pub use diff::{CalendarDiff, EventChange};
 pub use event::{
     Attachment, Attendee, Availability, Event, EventError, EventInstanceId, EventTime, EventUid,
     Organizer, ParticipationStatus, Recurrence, RecurrenceId, Reminder, Status, Visibility,
-    XProperty, expand_in_range, tz_normalize,
+    XProperty, expand_in_range, ics_normalize, tz_normalize,
 };
 pub use provider::{
     Provider, ProviderError, ProviderRegistry, ProviderSlug, ProviderTransportError,
