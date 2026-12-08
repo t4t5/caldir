@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
-use caldir_core::Event;
 use caldir_core::provider::ProviderStorage;
 use caldir_core::rpc::CreateEvent;
+use caldir_core::{Event, Organizer};
 use google_calendar::types::SendUpdates;
 
 use crate::app_config::AppConfigStore;
@@ -10,6 +10,7 @@ use crate::commands::update_event::patch_organizer_event;
 use crate::constants::PROVIDER_NAME;
 use crate::event_id::override_instance_id;
 use crate::google_event::{FromGoogle, ToGoogle};
+use crate::notifications::{send_updates, should_import};
 use crate::remote_config::GoogleRemoteConfig;
 use crate::session::SessionStore;
 
@@ -71,20 +72,15 @@ pub async fn handle(cmd: CreateEvent) -> Result<Event> {
     let mut google_event = cmd.event.to_google();
     google_event.id = String::new();
 
-    let response = match client
-        .events()
-        .insert(
-            calendar_id,
-            1,
-            0,
-            false,
-            SendUpdates::All,
-            false,
-            &google_event,
-        )
-        .await
-    {
-        Ok(response) => Ok(response),
+    // Someone else's event or a past event with attendees: import as a private
+    // copy so the organizer is kept and guests aren't invited or added.
+    let import = should_import(&cmd.event, account_email, calendar_id);
+    if import {
+        google_event.organizer = cmd.event.organizer.as_ref().map(organizer_to_google);
+    }
+    let send_updates = send_updates(&cmd.event, account_email, calendar_id);
+
+    let response = match create(&client, calendar_id, &google_event, import, &send_updates).await {
         Err(error)
             if google_event.conference_data.is_some() && is_conference_data_error(&error) =>
         {
@@ -94,26 +90,51 @@ pub async fn handle(cmd: CreateEvent) -> Result<Event> {
             );
             google_event.conference_data = None;
 
-            client
-                .events()
-                .insert(
-                    calendar_id,
-                    1,
-                    0,
-                    false,
-                    SendUpdates::All,
-                    false,
-                    &google_event,
-                )
-                .await
+            create(&client, calendar_id, &google_event, import, &send_updates).await
         }
-        Err(error) => Err(error),
+        result => result,
     }
     .with_context(|| format!("Failed to create event: {}", google_event.summary))?;
 
     let created_event = Event::from_google(response.body)?;
 
     Ok(created_event)
+}
+
+async fn create(
+    client: &google_calendar::Client,
+    calendar_id: &str,
+    google_event: &google_calendar::types::Event,
+    import: bool,
+    send_updates: &SendUpdates,
+) -> Result<google_calendar::Response<google_calendar::types::Event>, google_calendar::ClientError>
+{
+    let events = client.events();
+
+    if import {
+        events.import(calendar_id, 1, false, google_event).await
+    } else {
+        events
+            .insert(
+                calendar_id,
+                1,
+                0,
+                false,
+                send_updates.clone(),
+                false,
+                google_event,
+            )
+            .await
+    }
+}
+
+fn organizer_to_google(organizer: &Organizer) -> google_calendar::types::Organizer {
+    google_calendar::types::Organizer {
+        display_name: organizer.name.clone().unwrap_or_default(),
+        email: organizer.email.clone(),
+        id: String::new(),
+        self_: false,
+    }
 }
 
 fn is_conference_data_error(error: &google_calendar::ClientError) -> bool {

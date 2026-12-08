@@ -1,12 +1,12 @@
 use anyhow::{Context, Result};
 use caldir_core::provider::ProviderStorage;
 use caldir_core::rpc::DeleteEvent;
-use google_calendar::types::SendUpdates;
 use google_calendar::{ClientError, StatusCode};
 
 use crate::app_config::AppConfigStore;
 use crate::constants::PROVIDER_NAME;
 use crate::event_id::google_api_id;
+use crate::notifications::send_updates;
 use crate::remote_config::GoogleRemoteConfig;
 use crate::session::SessionStore;
 
@@ -28,7 +28,12 @@ pub async fn handle(cmd: DeleteEvent) -> Result<()> {
 
     match client
         .events()
-        .delete(calendar_id, google_event_id, false, SendUpdates::All)
+        .delete(
+            calendar_id,
+            google_event_id,
+            false,
+            send_updates(&cmd.event, account_email, calendar_id),
+        )
         .await
     {
         Ok(_) => Ok(()),

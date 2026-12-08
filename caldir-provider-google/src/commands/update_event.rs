@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail};
 use caldir_core::provider::ProviderStorage;
 use caldir_core::rpc::UpdateEvent;
 use caldir_core::{Event, ParticipationStatus};
+use google_calendar::types::SendUpdates;
 use serde_json::Value;
 
 use crate::app_config::AppConfigStore;
@@ -9,6 +10,7 @@ use crate::commands::invite::patch_invite_personal_fields;
 use crate::constants::{GOOGLE_EVENT_TYPE_PROPERTY, PROVIDER_NAME};
 use crate::event_id::google_api_id;
 use crate::google_event::{FromGoogle, ToGoogle};
+use crate::notifications::send_updates;
 use crate::remote_config::GoogleRemoteConfig;
 use crate::session::{Session, SessionStore};
 
@@ -66,8 +68,15 @@ pub(crate) async fn patch_organizer_event(
     event: &Event,
     account_email: &str,
 ) -> Result<google_calendar::types::Event> {
-    let patched =
-        patch_event_without_attendees(session.access_token(), calendar_id, event_id, event).await?;
+    let send_updates = send_updates(event, account_email, calendar_id);
+    let patched = patch_event_without_attendees(
+        session.access_token(),
+        calendar_id,
+        event_id,
+        event,
+        &send_updates,
+    )
+    .await?;
 
     let wanted = match event.attendee_status(account_email) {
         Some(status) if status != ParticipationStatus::NeedsAction => status,
@@ -87,13 +96,14 @@ pub(crate) async fn patch_event_without_attendees(
     calendar_id: &str,
     event_id: &str,
     event: &Event,
+    send_updates: &SendUpdates,
 ) -> Result<google_calendar::types::Event> {
     let body = patch_body_without_attendees(event)?;
 
     let url = format!(
         "https://www.googleapis.com/calendar/v3/calendars/{}/events/{}?\
-         sendUpdates=all&conferenceDataVersion=1",
-        calendar_id, event_id,
+         sendUpdates={}&conferenceDataVersion=1",
+        calendar_id, event_id, send_updates,
     );
 
     let response = reqwest::Client::new()

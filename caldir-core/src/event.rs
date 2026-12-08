@@ -154,6 +154,18 @@ impl Event {
         }
     }
 
+    /// True if no occurrence, including any later in the series, is still ongoing or upcoming.
+    pub fn has_ended(&self, now: DateTime<Utc>) -> bool {
+        !self.has_occurrence_in_range(now, now + chrono::Duration::days(365 * 100))
+    }
+
+    /// True if email is the organizer (case-insensitive)
+    pub fn is_organizer(&self, email: &str) -> bool {
+        self.organizer
+            .as_ref()
+            .is_some_and(|o| o.email.eq_ignore_ascii_case(email))
+    }
+
     /// True if email is an attendee, including when it's also the organizer
     pub fn is_attendee(&self, email: &str) -> bool {
         self.find_attendee(email).is_some()
@@ -161,14 +173,7 @@ impl Event {
 
     /// True if email is an attendee but NOT the organizer
     pub fn is_invite_for(&self, email: &str) -> bool {
-        let is_attendee = self.find_attendee(email).is_some();
-
-        let is_organizer = self
-            .organizer
-            .as_ref()
-            .is_some_and(|o| o.email.eq_ignore_ascii_case(email));
-
-        is_attendee && !is_organizer
+        self.is_attendee(email) && !self.is_organizer(email)
     }
 
     /// Get the user's participation status for this event
@@ -1164,6 +1169,47 @@ END:VCALENDAR
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].as_ref().unwrap().uid.as_str(), "good@caldir");
         assert!(matches!(events[1], Err(EventError::MissingUid)));
+    }
+
+    fn utc(year: i32, month: u32, day: u32, hour: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(year, month, day, hour, 0, 0).unwrap()
+    }
+
+    fn event_at(start: DateTime<Utc>, end: DateTime<Utc>) -> Event {
+        let mut event = Event::new("Test", EventTime::DateTimeUtc(start));
+        event.end = Some(EventTime::DateTimeUtc(end));
+        event
+    }
+
+    #[test]
+    fn has_ended_after_end_time() {
+        let event = event_at(utc(2020, 1, 1, 10), utc(2020, 1, 1, 11));
+
+        assert!(event.has_ended(utc(2026, 1, 1, 0)));
+    }
+
+    #[test]
+    fn has_not_ended_while_ongoing_or_upcoming() {
+        let event = event_at(utc(2026, 1, 1, 10), utc(2026, 1, 1, 11));
+
+        assert!(!event.has_ended(utc(2026, 1, 1, 10)));
+        assert!(!event.has_ended(utc(2025, 12, 1, 0)));
+    }
+
+    #[test]
+    fn bounded_series_has_ended_after_last_occurrence() {
+        let mut event = event_at(utc(2020, 1, 1, 10), utc(2020, 1, 1, 11));
+        event.recurrence = Some(Recurrence::new("FREQ=WEEKLY;COUNT=10"));
+
+        assert!(event.has_ended(utc(2026, 1, 1, 0)));
+    }
+
+    #[test]
+    fn unbounded_series_has_not_ended() {
+        let mut event = event_at(utc(2020, 1, 1, 10), utc(2020, 1, 1, 11));
+        event.recurrence = Some(Recurrence::new("FREQ=YEARLY"));
+
+        assert!(!event.has_ended(utc(2026, 1, 1, 0)));
     }
 
     fn dtstamp_line(ics: &str) -> &str {
