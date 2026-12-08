@@ -1,11 +1,11 @@
 use anyhow::{Context, Result};
 use caldir_core::provider::ProviderStorage;
 use caldir_core::rpc::DeleteEvent;
-use google_calendar::{ClientError, StatusCode};
 
 use crate::app_config::AppConfigStore;
 use crate::constants::PROVIDER_NAME;
 use crate::event_id::google_api_id;
+use crate::google_api::GoogleApi;
 use crate::notifications::send_updates;
 use crate::remote_config::GoogleRemoteConfig;
 use crate::session::SessionStore;
@@ -24,61 +24,13 @@ pub async fn handle(cmd: DeleteEvent) -> Result<()> {
     let session = session_store
         .load_valid(account_email, &app_config_store)
         .await?;
-    let client = session_store.client(&session, &app_config_store)?;
+    let api = GoogleApi::new(session.access_token());
 
-    match client
-        .events()
-        .delete(
-            calendar_id,
-            google_event_id,
-            false,
-            send_updates(&cmd.event, account_email, calendar_id),
-        )
-        .await
-    {
-        Ok(_) => Ok(()),
-        Err(error) if is_already_deleted_error(&error) => Ok(()),
-        Err(error) => Err(error).context("Failed to delete event"),
-    }
-}
-
-fn is_already_deleted_error(error: &ClientError) -> bool {
-    matches!(
-        error,
-        ClientError::HttpError {
-            status: StatusCode::GONE | StatusCode::NOT_FOUND,
-            ..
-        }
+    api.delete_event(
+        calendar_id,
+        google_event_id,
+        &send_updates(&cmd.event, account_email, calendar_id),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use google_calendar::HeaderMap;
-
-    fn http_error(status: StatusCode) -> ClientError {
-        ClientError::HttpError {
-            status,
-            headers: HeaderMap::new(),
-            error: String::new(),
-        }
-    }
-
-    #[test]
-    fn gone_event_is_already_deleted() {
-        assert!(is_already_deleted_error(&http_error(StatusCode::GONE)));
-    }
-
-    #[test]
-    fn missing_event_is_already_deleted() {
-        assert!(is_already_deleted_error(&http_error(StatusCode::NOT_FOUND)));
-    }
-
-    #[test]
-    fn other_http_errors_are_not_already_deleted() {
-        assert!(!is_already_deleted_error(&http_error(
-            StatusCode::FORBIDDEN
-        )));
-    }
+    .await
+    .context("Failed to delete event")
 }

@@ -4,10 +4,11 @@ use anyhow::{Context, Result};
 use caldir_core::provider::ProviderStorage;
 use caldir_core::rpc::ListCalendars;
 use caldir_core::{CalendarConfig, ProviderSlug, RemoteConfig};
-use google_calendar::types::MinAccessRole;
+use google_calendar::types::CalendarListEntry;
 
 use crate::app_config::AppConfigStore;
 use crate::constants::PROVIDER_NAME;
+use crate::google_api::GoogleApi;
 use crate::remote_config::GoogleRemoteConfig;
 use crate::session::SessionStore;
 
@@ -21,31 +22,64 @@ pub async fn handle(cmd: ListCalendars) -> Result<Vec<CalendarConfig>> {
     let session = session_store
         .load_valid(account_email, &app_config_store)
         .await?;
-    let client = session_store.client(&session, &app_config_store)?;
+    let api = GoogleApi::new(session.access_token());
 
-    let google_calendars = client
-        .calendar_list()
-        .list_all(MinAccessRole::default(), false, false)
+    let google_calendars = api
+        .list_calendars()
         .await
-        .context("Failed to fetch calendars")?
-        .body;
+        .context("Failed to fetch calendars")?;
 
     let calendar_configs = google_calendars
         .iter()
-        .map(|cal| {
-            let params =
-                GoogleRemoteConfig::new(account_email, &cal.id).into_remote_config_params();
-            let remote_config = RemoteConfig::new(ProviderSlug::from(PROVIDER_NAME), params);
-            let read_only = !matches!(cal.access_role.as_str(), "writer" | "owner");
-
-            CalendarConfig::new(
-                Some(cal.summary.clone()),
-                Some(cal.background_color.clone()),
-                Some(read_only),
-                Some(remote_config),
-            )
-        })
+        .map(|cal| calendar_to_config(account_email, cal))
         .collect();
 
     Ok(calendar_configs)
+}
+
+fn calendar_to_config(account_email: &str, cal: &CalendarListEntry) -> CalendarConfig {
+    let params = GoogleRemoteConfig::new(account_email, &cal.id).into_remote_config_params();
+    let remote_config = RemoteConfig::new(ProviderSlug::from(PROVIDER_NAME), params);
+    let read_only = !matches!(cal.access_role.as_str(), "writer" | "owner");
+
+    let name = if !cal.summary_override.is_empty() {
+        cal.summary_override.clone()
+    } else if !cal.summary.is_empty() {
+        cal.summary.clone()
+    } else {
+        cal.id.clone()
+    };
+
+    CalendarConfig::new(
+        Some(name),
+        Some(cal.background_color.clone()),
+        Some(read_only),
+        Some(remote_config),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, summary: &str, summary_override: &str) -> CalendarListEntry {
+        let mut cal: CalendarListEntry = serde_json::from_value(serde_json::json!({})).unwrap();
+        cal.id = id.into();
+        cal.summary = summary.into();
+        cal.summary_override = summary_override.into();
+        cal.access_role = "owner".into();
+        cal
+    }
+
+    #[test]
+    fn prefers_summary_override_over_summary_and_id() {
+        let renamed = calendar_to_config("me@example.com", &entry("id1", "Work", "My Work"));
+        assert_eq!(renamed.name(), Some("My Work"));
+
+        let default_name = calendar_to_config("me@example.com", &entry("id2", "Work", ""));
+        assert_eq!(default_name.name(), Some("Work"));
+
+        let fallback_id = calendar_to_config("me@example.com", &entry("id3", "", ""));
+        assert_eq!(fallback_id.name(), Some("id3"));
+    }
 }

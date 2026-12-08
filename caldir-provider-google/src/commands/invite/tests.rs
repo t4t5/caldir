@@ -1,9 +1,8 @@
 use super::*;
+use crate::constants::GOOGLE_DEFAULT_REMINDERS_PROPERTY;
 use crate::google_event::FromGoogle;
+use crate::test_server::{self, ok};
 use caldir_core::{ParticipationStatus, Reminder, XProperty};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpListener;
-use tokio::sync::mpsc;
 
 fn google_invite(reminders: Value) -> Value {
     json!({
@@ -189,82 +188,6 @@ fn maximum_offset_and_five_overrides_are_supported() {
     );
 }
 
-struct TestServer {
-    url: Url,
-    requests: mpsc::UnboundedReceiver<(String, Value)>,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl TestServer {
-    async fn new(event_id: &str, get_status: u16, get_body: String) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let mut url = event_url("me@example.com", event_id);
-        url.set_scheme("http").unwrap();
-        url.set_host(Some("127.0.0.1")).unwrap();
-        url.set_port(Some(address.port())).unwrap();
-        let (tx, requests) = mpsc::unbounded_channel();
-        let task = tokio::spawn(async move {
-            loop {
-                let (stream, _) = listener.accept().await.unwrap();
-                let mut stream = BufReader::new(stream);
-                let mut request_line = String::new();
-                stream.read_line(&mut request_line).await.unwrap();
-                let mut length = 0;
-                loop {
-                    let mut line = String::new();
-                    stream.read_line(&mut line).await.unwrap();
-                    if line == "\r\n" {
-                        break;
-                    }
-                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                        length = value.trim().parse().unwrap();
-                    }
-                }
-                let mut body = vec![0; length];
-                stream.read_exact(&mut body).await.unwrap();
-                let body = if body.is_empty() {
-                    Value::Null
-                } else {
-                    serde_json::from_slice(&body).unwrap()
-                };
-                let is_get = request_line.starts_with("GET ");
-                tx.send((request_line.trim().to_owned(), body)).unwrap();
-                let (status, response) = if is_get {
-                    (get_status, get_body.as_str())
-                } else {
-                    (200, "{}")
-                };
-                let response = format!(
-                    "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
-                    response.len()
-                );
-                stream.write_all(response.as_bytes()).await.unwrap();
-                stream.shutdown().await.unwrap();
-            }
-        });
-        Self {
-            url,
-            requests,
-            task,
-        }
-    }
-
-    fn take_requests(&mut self) -> Vec<(String, Value)> {
-        let mut requests = Vec::new();
-        while let Ok(request) = self.requests.try_recv() {
-            requests.push(request);
-        }
-        requests
-    }
-}
-
-impl Drop for TestServer {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
 #[tokio::test]
 async fn get_and_patch_use_exact_standalone_or_recurring_instance_id() {
     for event_id in ["invite", "series_20260918T140000Z"] {
@@ -276,22 +199,22 @@ async fn get_and_patch_use_exact_standalone_or_recurring_instance_id() {
         }
         let mut event = local_invite(&remote);
         event.reminders.push(Reminder::from_minutes(60));
-        let mut server = TestServer::new(event_id, 200, remote.to_string()).await;
-        patch_personal_fields_at_url("test-token", server.url.clone(), &event, "me@example.com")
+        let (api, requests) = test_server::spawn(vec![ok(remote.clone()), ok(json!({}))]).await;
+        patch_invite_personal_fields(&api, "me@example.com", event_id, &event, "me@example.com")
             .await
             .unwrap();
-        let requests = server.take_requests();
+        let requests = requests.lock().await;
         assert_eq!(requests.len(), 2);
         assert_eq!(
-            requests[0].0,
+            requests[0].line,
             format!("GET /calendar/v3/calendars/me@example.com/events/{event_id} HTTP/1.1")
         );
         assert_eq!(
-            requests[1].0,
+            requests[1].line,
             format!("PATCH /calendar/v3/calendars/me@example.com/events/{event_id} HTTP/1.1")
         );
         assert_eq!(
-            requests[1].1,
+            requests[1].body,
             json!({
                 "attendeesOmitted": true,
                 "attendees": [{"email": "me@example.com", "responseStatus": "accepted"}],
@@ -310,10 +233,11 @@ async fn failed_lookup_or_decode_prevents_patch() {
         (500, "server error"),
         (200, "invalid JSON"),
     ] {
-        let mut server = TestServer::new("series_20260918T140000Z", status, body.into()).await;
-        let error = patch_personal_fields_at_url(
-            "test-token",
-            server.url.clone(),
+        let (api, requests) = test_server::spawn(vec![(status, vec![], body.into())]).await;
+        let error = patch_invite_personal_fields(
+            &api,
+            "me@example.com",
+            "series_20260918T140000Z",
             &event,
             "me@example.com",
         )
@@ -324,11 +248,53 @@ async fn failed_lookup_or_decode_prevents_patch() {
                 .to_string()
                 .contains("before updating personal fields")
         );
-        let requests = server.take_requests();
-        assert_eq!(requests.len(), 1);
-        assert!(requests[0].0.starts_with("GET "));
-        assert!(requests[0].0.contains("/events/series_20260918T140000Z "));
+        let requests = requests.lock().await;
+        assert!(!requests.is_empty());
+        assert!(requests.iter().all(|r| r.line.starts_with("GET ")));
+        assert!(
+            requests
+                .iter()
+                .all(|r| r.line.contains("/events/series_20260918T140000Z "))
+        );
     }
+}
+
+#[tokio::test]
+async fn cancelled_invitation_prevents_patch() {
+    // Even a single cancelled occurrence: attendees can't un-cancel it.
+    let mut remote = google_invite(overrides(&[]));
+    let event = local_invite(&remote);
+    remote["status"] = json!("cancelled");
+    remote["recurringEventId"] = json!("series");
+    let (api, requests) = test_server::spawn(vec![ok(remote.clone()), ok(json!({}))]).await;
+
+    let error =
+        patch_invite_personal_fields(&api, "me@example.com", "invite", &event, "me@example.com")
+            .await
+            .unwrap_err();
+
+    assert!(error.to_string().contains("deleted"), "{error}");
+    let requests = requests.lock().await;
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].line.starts_with("GET "));
+}
+
+#[tokio::test]
+async fn invitation_cancelled_on_both_sides_skips_patch() {
+    let mut remote = google_invite(overrides(&[]));
+    remote["status"] = json!("cancelled");
+    let event = local_invite(&remote);
+    let (api, requests) = test_server::spawn(vec![ok(remote.clone()), ok(json!({}))]).await;
+
+    let returned =
+        patch_invite_personal_fields(&api, "me@example.com", "invite", &event, "me@example.com")
+            .await
+            .unwrap();
+
+    assert_eq!(returned.status, "cancelled");
+    let requests = requests.lock().await;
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].line.starts_with("GET "));
 }
 
 #[tokio::test]
@@ -342,19 +308,20 @@ async fn unsupported_reminders_prevent_patch() {
     ] {
         let mut event = local_invite(&remote);
         event.reminders = offsets.into_iter().map(Reminder::from_minutes).collect();
-        let mut server = TestServer::new("invite", 200, remote.to_string()).await;
-        let error = patch_personal_fields_at_url(
-            "test-token",
-            server.url.clone(),
+        let (api, requests) = test_server::spawn(vec![ok(remote.clone()), ok(json!({}))]).await;
+        let error = patch_invite_personal_fields(
+            &api,
+            "me@example.com",
+            "invite",
             &event,
             "me@example.com",
         )
         .await
         .unwrap_err();
         assert!(error.to_string().contains(expected_error), "{error}");
-        let requests = server.take_requests();
+        let requests = requests.lock().await;
         assert_eq!(requests.len(), 1);
-        assert!(requests[0].0.starts_with("GET "));
+        assert!(requests[0].line.starts_with("GET "));
     }
 }
 

@@ -4,11 +4,11 @@ use anyhow::{Context, Result};
 use caldir_core::provider::ProviderStorage;
 use caldir_core::rpc::ListEvents;
 use caldir_core::{Availability, Event, EventTime, EventUid, RecurrenceId, Status, XProperty};
-use google_calendar::types::OrderBy;
 
 use crate::app_config::AppConfigStore;
 use crate::constants::{GOOGLE_EVENT_ID_PROPERTY, PROVIDER_NAME};
-use crate::google_event::{FromGoogle, google_dt_to_event_time};
+use crate::google_api::GoogleApi;
+use crate::google_event::{FromGoogle, google_dt_to_event_time_with_tz};
 use crate::remote_config::GoogleRemoteConfig;
 use crate::session::SessionStore;
 
@@ -24,32 +24,14 @@ pub async fn handle(cmd: ListEvents) -> Result<Vec<Event>> {
     let session = session_store
         .load_valid(account_email, &app_config_store)
         .await?;
-    let client = session_store.client(&session, &app_config_store)?;
+    let api = GoogleApi::new(session.access_token());
 
-    let google_events = client
-        .events()
-        .list_all(
-            calendar_id,
-            "",
-            0,
-            OrderBy::default(),
-            &[],
-            "", // search query
-            &[],
-            true, // show_deleted: include cancelled events so they surface as
-            // STATUS:CANCELLED locally rather than disappearing silently.
-            false,
-            false,
-            &cmd.to,
-            &cmd.from,
-            "",
-            "",
-        )
+    let events_list = api
+        .list_events(calendar_id, &cmd.from, &cmd.to)
         .await
-        .context("Failed to fetch events")?
-        .body;
+        .context("Failed to fetch events")?;
 
-    process_google_events(google_events)
+    process_google_events(events_list.items, events_list.time_zone.as_deref())
 }
 
 /// Convert Google's raw events list into caldir Events.
@@ -62,7 +44,10 @@ pub async fn handle(cmd: ListEvents) -> Result<Vec<Event>> {
 ///
 /// Standalone deleted events arrive as tombstones too (no recurringEventId);
 /// those are dropped — there's nothing local to attach them to.
-fn process_google_events(google_events: Vec<google_calendar::types::Event>) -> Result<Vec<Event>> {
+fn process_google_events(
+    google_events: Vec<google_calendar::types::Event>,
+    calendar_tz: Option<&str>,
+) -> Result<Vec<Event>> {
     let mut master_info_by_google_id: HashMap<String, (String, String)> = HashMap::new();
     let mut cancellations: Vec<google_calendar::types::Event> = Vec::new();
     let mut events: Vec<Event> = Vec::with_capacity(google_events.len());
@@ -70,11 +55,14 @@ fn process_google_events(google_events: Vec<google_calendar::types::Event>) -> R
     let master_tz_by_google_id: HashMap<String, String> = google_events
         .iter()
         .filter(|ge| !ge.recurrence.is_empty())
-        .filter_map(|ge| Some((ge.id.clone(), ge.start.as_ref()?.time_zone.clone())))
+        .filter_map(|ge| {
+            let tz = &ge.start.as_ref()?.time_zone;
+            (!tz.is_empty()).then(|| (ge.id.clone(), tz.clone()))
+        })
         .collect();
 
     for mut ge in google_events {
-        restore_instance_origin(&mut ge, &master_tz_by_google_id);
+        restore_instance_origin(&mut ge, &master_tz_by_google_id, calendar_tz);
 
         let has_start = ge
             .start
@@ -92,11 +80,11 @@ fn process_google_events(google_events: Vec<google_calendar::types::Event>) -> R
             master_info_by_google_id
                 .insert(ge.id.clone(), (ge.i_cal_uid.clone(), ge.summary.clone()));
         }
-        events.push(Event::from_google(ge)?);
+        events.push(Event::from_google_with_tz(ge, calendar_tz)?);
     }
 
     for ge in cancellations {
-        if let Some(event) = cancellation_to_event(&ge, &master_info_by_google_id) {
+        if let Some(event) = cancellation_to_event(&ge, &master_info_by_google_id, calendar_tz) {
             events.push(event);
         }
     }
@@ -110,6 +98,7 @@ fn process_google_events(google_events: Vec<google_calendar::types::Event>) -> R
 fn restore_instance_origin(
     ge: &mut google_calendar::types::Event,
     master_tz_by_google_id: &HashMap<String, String>,
+    calendar_tz: Option<&str>,
 ) {
     if !ge.recurring_event_id.is_empty() || ge.original_start_time.is_some() {
         return;
@@ -133,7 +122,13 @@ fn restore_instance_origin(
     original_start.time_zone = master_tz_by_google_id
         .get(master_id)
         .cloned()
-        .or_else(|| ge.start.as_ref().map(|s| s.time_zone.clone()))
+        .or_else(|| {
+            ge.start
+                .as_ref()
+                .map(|s| s.time_zone.clone())
+                .filter(|tz| !tz.is_empty())
+        })
+        .or_else(|| calendar_tz.map(str::to_string))
         .unwrap_or_default();
     ge.recurring_event_id = master_id.to_string();
     ge.original_start_time = Some(original_start);
@@ -142,8 +137,10 @@ fn restore_instance_origin(
 fn cancellation_to_event(
     ge: &google_calendar::types::Event,
     master_info_by_google_id: &HashMap<String, (String, String)>,
+    calendar_tz: Option<&str>,
 ) -> Option<Event> {
-    let recurrence_id = google_dt_to_event_time(ge.original_start_time.as_ref())?;
+    let recurrence_id =
+        google_dt_to_event_time_with_tz(ge.original_start_time.as_ref(), calendar_tz)?;
     let (uid, summary) = master_info_by_google_id
         .get(&ge.recurring_event_id)
         .cloned()
@@ -242,14 +239,17 @@ mod tests {
 
     #[test]
     fn cancelled_recurring_instance_becomes_cancelled_override() {
-        let result = process_google_events(vec![
-            master("master_id", "uid@google.com", "Weekly retro"),
-            cancelled_instance(
-                "master_id_20260213T150000Z",
-                "master_id",
-                "2026-02-13T15:00:00Z",
-            ),
-        ])
+        let result = process_google_events(
+            vec![
+                master("master_id", "uid@google.com", "Weekly retro"),
+                cancelled_instance(
+                    "master_id_20260213T150000Z",
+                    "master_id",
+                    "2026-02-13T15:00:00Z",
+                ),
+            ],
+            None,
+        )
         .unwrap();
 
         assert_eq!(result.len(), 2);
@@ -268,11 +268,14 @@ mod tests {
     fn cancellation_without_master_in_batch_falls_back_to_synthetic_uid() {
         // The master may sit outside the requested date range — we still want the
         // cancellation captured so the engine can skip the occurrence.
-        let result = process_google_events(vec![cancelled_instance(
-            "orphan_id_20260213T150000Z",
-            "orphan_master",
-            "2026-02-13T15:00:00Z",
-        )])
+        let result = process_google_events(
+            vec![cancelled_instance(
+                "orphan_id_20260213T150000Z",
+                "orphan_master",
+                "2026-02-13T15:00:00Z",
+            )],
+            None,
+        )
         .unwrap();
 
         assert_eq!(result.len(), 1);
@@ -289,7 +292,7 @@ mod tests {
         tombstone.id = "deleted_id".into();
         tombstone.status = "cancelled".into();
 
-        let result = process_google_events(vec![tombstone]).unwrap();
+        let result = process_google_events(vec![tombstone], None).unwrap();
         assert!(result.is_empty());
     }
 
@@ -301,7 +304,7 @@ mod tests {
         bad.status = "cancelled".into();
         bad.recurring_event_id = "master".into();
 
-        let result = process_google_events(vec![bad]).unwrap();
+        let result = process_google_events(vec![bad], None).unwrap();
         assert!(result.is_empty());
     }
 
@@ -316,10 +319,13 @@ mod tests {
         instance.start.as_mut().unwrap().date_time = Some("2026-02-13T15:00:00Z".parse().unwrap());
         instance.end.as_mut().unwrap().date_time = Some("2026-02-13T15:45:00Z".parse().unwrap());
 
-        let result = process_google_events(vec![
-            instance,
-            master("master_id", "uid@google.com", "Weekly retro"),
-        ])
+        let result = process_google_events(
+            vec![
+                instance,
+                master("master_id", "uid@google.com", "Weekly retro"),
+            ],
+            None,
+        )
         .unwrap();
 
         assert_eq!(result.len(), 2);
@@ -343,7 +349,7 @@ mod tests {
         ge.id = "series_20260213".into();
         ge.status = "cancelled".into();
 
-        restore_instance_origin(&mut ge, &HashMap::new());
+        restore_instance_origin(&mut ge, &HashMap::new(), None);
 
         assert_eq!(ge.recurring_event_id, "series");
         assert_eq!(
@@ -357,7 +363,7 @@ mod tests {
         for id in ["plain", "split_R20260904T140000", "a_b"] {
             let mut ge = empty_event();
             ge.id = id.into();
-            restore_instance_origin(&mut ge, &HashMap::new());
+            restore_instance_origin(&mut ge, &HashMap::new(), None);
             assert!(ge.recurring_event_id.is_empty(), "{id}");
             assert!(ge.original_start_time.is_none(), "{id}");
         }
@@ -366,7 +372,8 @@ mod tests {
     #[test]
     fn normal_events_pass_through() {
         let result =
-            process_google_events(vec![master("m1", "uid1@google.com", "Weekly retro")]).unwrap();
+            process_google_events(vec![master("m1", "uid1@google.com", "Weekly retro")], None)
+                .unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].uid.as_str(), "uid1@google.com");
         assert!(result[0].recurrence.is_some());
@@ -381,10 +388,36 @@ mod tests {
         let mut ge = master("m1", "uid1@google.com", "Weekly retro");
         ge.status = "cancelled".into();
 
-        let result = process_google_events(vec![ge]).unwrap();
+        let result = process_google_events(vec![ge], None).unwrap();
 
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].uid.as_str(), "uid1@google.com");
         assert_eq!(result[0].status, Status::Cancelled);
+    }
+
+    #[test]
+    fn calendar_timezone_is_applied_when_event_omits_timezone() {
+        let mut ge = master("m1", "uid1@google.com", "Standup");
+        ge.recurrence = Vec::new();
+        ge.start.as_mut().unwrap().time_zone = String::new();
+        ge.end.as_mut().unwrap().time_zone = String::new();
+
+        let result = process_google_events(vec![ge], Some("Europe/Stockholm")).unwrap();
+
+        assert_eq!(result.len(), 1);
+        assert_eq!(
+            result[0].start,
+            EventTime::DateTimeZoned {
+                datetime: "2026-01-16T16:00:00".parse().unwrap(),
+                tzid: "Europe/Stockholm".into(),
+            }
+        );
+        assert_eq!(
+            result[0].end,
+            Some(EventTime::DateTimeZoned {
+                datetime: "2026-01-16T16:45:00".parse().unwrap(),
+                tzid: "Europe/Stockholm".into(),
+            })
+        );
     }
 }

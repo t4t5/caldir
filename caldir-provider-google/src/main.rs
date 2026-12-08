@@ -4,10 +4,13 @@ mod app_config;
 mod commands;
 mod constants;
 mod event_id;
+mod google_api;
 mod google_event;
 mod notifications;
 mod remote_config;
 mod session;
+#[cfg(test)]
+mod test_server;
 
 use async_trait::async_trait;
 use caldir_core::rpc::{
