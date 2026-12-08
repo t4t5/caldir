@@ -1,4 +1,4 @@
-use icalendar::Property;
+use icalendar::{Property, ValueType};
 
 #[derive(Debug, Clone, Eq)]
 pub struct XProperty {
@@ -25,27 +25,47 @@ impl XProperty {
     }
 }
 
+// icalendar escapes line breaks only in TEXT values; elsewhere a raw one would split the content line.
+fn escape_line_breaks(s: &str) -> String {
+    s.replace("\r\n", "\\n").replace(['\r', '\n'], "\\n")
+}
+
+fn escaped_value(prop: &Property) -> String {
+    if prop.value_type() == Some(ValueType::Text) {
+        prop.value().to_string()
+    } else {
+        escape_line_breaks(prop.value())
+    }
+}
+
 impl From<&XProperty> for Property {
     fn from(value: &XProperty) -> Self {
-        let mut prop = Property::new(&value.name, &value.value);
-        for (k, v) in &value.params {
-            prop.add_parameter(k, v);
+        let build = |val: &str| {
+            let mut prop = Property::new(&value.name, val);
+            for (k, v) in &value.params {
+                prop.add_parameter(k, &escape_line_breaks(v));
+            }
+            prop.done()
+        };
+        let prop = build(&value.value);
+        if prop.value_type() == Some(ValueType::Text) {
+            prop
+        } else {
+            build(&escape_line_breaks(&value.value))
         }
-        prop.done()
     }
 }
 
 impl From<&Property> for XProperty {
     fn from(value: &Property) -> Self {
-        let params = value
-            .params()
-            .values()
-            .map(|p| (p.key().to_string(), p.value().to_string()))
-            .collect();
         XProperty {
             name: value.key().to_string(),
-            value: value.value().to_string(),
-            params,
+            value: escaped_value(value),
+            params: value
+                .params()
+                .values()
+                .map(|p| (p.key().to_string(), escape_line_breaks(p.value())))
+                .collect(),
         }
     }
 }
@@ -103,6 +123,40 @@ mod tests {
             prop.params().get("FMTTYPE").map(|p| p.value()),
             Some("text/html")
         );
+    }
+
+    #[test]
+    fn escapes_raw_line_breaks() {
+        let x = XProperty {
+            name: "X-NOTE".to_string(),
+            value: "a\nb\r\nc\rd".to_string(),
+            params: vec![("X-ADDRESS".to_string(), "1 Main St\nTown".to_string())],
+        };
+
+        let prop = Property::from(&x);
+
+        assert_eq!(prop.value(), "a\\nb\\nc\\nd");
+        assert_eq!(
+            prop.params().get("X-ADDRESS").map(|p| p.value()),
+            Some("1 Main St\\nTown")
+        );
+        assert_eq!(
+            XProperty::from(&Property::new("X-NOTE", "a\nb")).value,
+            "a\\nb"
+        );
+    }
+
+    #[test]
+    fn leaves_text_values_to_icalendar() {
+        let x = XProperty {
+            name: "X-NOTE".to_string(),
+            value: "a\nb".to_string(),
+            params: vec![("VALUE".to_string(), "TEXT".to_string())],
+        };
+
+        let line: String = Property::from(&x).try_into().unwrap();
+
+        assert_eq!(line, "X-NOTE;VALUE=TEXT:a\\nb\r\n");
     }
 
     #[test]
