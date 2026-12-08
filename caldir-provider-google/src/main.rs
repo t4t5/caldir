@@ -5,6 +5,7 @@ mod commands;
 mod constants;
 mod event_id;
 mod google_event;
+mod notifications;
 mod remote_config;
 mod session;
 
