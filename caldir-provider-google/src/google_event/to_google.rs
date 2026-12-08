@@ -1,118 +1,314 @@
+use anyhow::{Result, ensure};
 use caldir_core::{
-    Attendee, Availability, Event, EventTime, ParticipationStatus, Recurrence, RecurrenceId,
-    Status, Visibility,
+    Attendee, Availability, Event, EventTime, Organizer, ParticipationStatus, Recurrence, Status,
+    Visibility,
 };
+use serde_json::{Map, Value, json};
 
 use crate::constants::{
-    GOOGLE_COLOR_ID_PROPERTY, GOOGLE_DEFAULT_REMINDERS_PROPERTY, GOOGLE_EVENT_ID_PROPERTY,
+    GOOGLE_COLOR_ID_PROPERTY, GOOGLE_DEFAULT_REMINDERS_PROPERTY, GOOGLE_EVENT_TYPE_PROPERTY,
 };
 
-pub trait ToGoogle {
-    fn to_google(&self) -> google_calendar::types::Event;
-}
+/// Build a clean Google Calendar POST (`insert` / `import`) JSON body.
+///
+/// Serializes only fields we actually own — never `google-calendar`'s
+/// `Default::default()` booleans (`guestsCanInviteOthers: false`, etc.),
+/// and preserves literal `"minutes": 0` reminders.
+pub fn to_google_create_body(event: &Event, organizer: Option<&Organizer>) -> Result<Value> {
+    let mut body = Map::new();
+    body.insert("iCalUID".into(), json!(event.uid.as_str()));
 
-impl ToGoogle for Event {
-    fn to_google(&self) -> google_calendar::types::Event {
-        let start = event_time_to_google(&self.start);
-        let end = self
-            .end
-            .as_ref()
-            .map(event_time_to_google)
-            .unwrap_or(start.clone());
-
-        let status = match self.status {
-            Status::Confirmed => "confirmed".to_string(),
-            Status::Tentative => "tentative".to_string(),
-            Status::Cancelled => "cancelled".to_string(),
-        };
-
-        let transparency = match self.availability {
-            Availability::Busy => "opaque".to_string(),
-            Availability::Free => "transparent".to_string(),
-        };
-
-        // None → "default" (inherit calendar visibility); Some(Public) → "public".
-        let visibility = match self.visibility {
-            None => "default".to_string(),
-            Some(Visibility::Public) => "public".to_string(),
-            Some(Visibility::Private) => "private".to_string(),
-            Some(Visibility::Confidential) => "confidential".to_string(),
-        };
-
-        let valid_reminders: Vec<_> = self
-            .reminders
-            .iter()
-            .filter(|r| r.minutes_before_start > 0)
-            .map(|r| google_calendar::types::EventReminder {
-                method: "popup".to_string(),
-                minutes: r.minutes_before_start,
-            })
-            .collect();
-
-        // VALARMs always win. Without them: marker means inherit Google's
-        // calendar defaults, otherwise no reminders.
-        let use_default = valid_reminders.is_empty() && uses_default_reminders(self);
-        let reminders = Some(google_calendar::types::Reminders {
-            overrides: valid_reminders,
-            use_default,
-        });
-
-        let attendees: Vec<google_calendar::types::EventAttendee> =
-            self.attendees.iter().map(attendee_to_google).collect();
-
-        let recurrence = self
-            .recurrence
-            .as_ref()
-            .map(recurrence_to_google)
-            .unwrap_or_default();
-
-        let original_start_time = self
-            .recurrence_id
-            .as_ref()
-            .map(RecurrenceId::as_event_time)
-            .map(event_time_to_google);
-
-        let google_event_id = self
-            .x_property(GOOGLE_EVENT_ID_PROPERTY)
-            .unwrap_or_default()
-            .to_string();
-
-        let color_id = self
-            .x_property(GOOGLE_COLOR_ID_PROPERTY)
-            .unwrap_or_default()
-            .to_string();
-
-        let conference_data = self.x_property("X-GOOGLE-CONFERENCE").and_then(|url| {
-            google_meet_conference_data(url, &format!("{}-{}", self.uid.as_str(), self.sequence))
-        });
-
-        google_calendar::types::Event {
-            id: google_event_id,
-            i_cal_uid: self.uid.as_str().to_string(),
-            summary: self.summary.clone().unwrap_or_default(),
-            description: self.description.clone().unwrap_or_default(),
-            location: self.location.clone().unwrap_or_default(),
-            start: Some(start),
-            end: Some(end),
-            status,
-            transparency,
-            visibility,
-            reminders,
-            attendees,
-            recurrence,
-            original_start_time,
-            sequence: self.sequence as i64,
-            color_id,
-            conference_data,
-            ..Default::default()
-        }
+    if let Some(summary) = event.summary.as_deref().filter(|s| !s.is_empty()) {
+        body.insert("summary".into(), json!(summary));
     }
+    if let Some(description) = event.description.as_deref().filter(|s| !s.is_empty()) {
+        body.insert("description".into(), json!(description));
+    }
+    if let Some(location) = event.location.as_deref().filter(|s| !s.is_empty()) {
+        body.insert("location".into(), json!(location));
+    }
+
+    body.insert(
+        "start".into(),
+        event_time_to_google_value(&event.start, false),
+    );
+    body.insert(
+        "end".into(),
+        event_time_to_google_value(event.end.as_ref().unwrap_or(&event.start), false),
+    );
+    body.insert("status".into(), json!(status_to_google(event.status)));
+    body.insert(
+        "transparency".into(),
+        json!(availability_to_google(event.availability)),
+    );
+    body.insert(
+        "visibility".into(),
+        json!(visibility_to_google(event.visibility)),
+    );
+    body.insert("reminders".into(), validated_reminders_value(event, None)?);
+
+    if !event.attendees.is_empty() {
+        let attendees: Vec<Value> = event
+            .attendees
+            .iter()
+            .map(attendee_to_google_value)
+            .collect();
+        body.insert("attendees".into(), Value::Array(attendees));
+    }
+    if let Some(ref rec) = event.recurrence {
+        body.insert("recurrence".into(), json!(recurrence_to_google(rec)));
+    }
+    if let Some(ref rid) = event.recurrence_id {
+        body.insert(
+            "originalStartTime".into(),
+            event_time_to_google_value(rid.as_event_time(), false),
+        );
+    }
+    if event.sequence != 0 {
+        body.insert("sequence".into(), json!(event.sequence));
+    }
+    if let Some(color_id) = event
+        .x_property(GOOGLE_COLOR_ID_PROPERTY)
+        .filter(|c| !c.is_empty())
+    {
+        body.insert("colorId".into(), json!(color_id));
+    }
+    if let Some(conference_data) = conference_data_value(event)? {
+        body.insert("conferenceData".into(), conference_data);
+    }
+    if let Some(organizer) = organizer {
+        body.insert("organizer".into(), organizer_to_google_value(organizer));
+    }
+
+    Ok(Value::Object(body))
 }
 
-fn uses_default_reminders(event: &Event) -> bool {
+/// Build a Google Calendar PATCH JSON body for organizer/own events.
+///
+/// Explicitly sends `null` for cleared scalar fields (`summary`, `description`,
+/// `location`, `colorId`) and `[]` when clearing recurrence on a non-override
+/// event, omits `attendees` and `guestsCan*`, and preserves remote reminder
+/// methods (`email` vs `popup`) when `remote_reminders` is provided.
+pub fn to_google_patch_body(
+    event: &Event,
+    remote_reminders: Option<&google_calendar::types::Reminders>,
+) -> Result<Value> {
+    let reminders = validated_reminders_value(event, remote_reminders)?;
+
+    if event.x_property(GOOGLE_EVENT_TYPE_PROPERTY) == Some("birthday") {
+        let mut body = Map::new();
+        body.insert(
+            "summary".into(),
+            event
+                .summary
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(|s| json!(s))
+                .unwrap_or(Value::Null),
+        );
+        body.insert(
+            "colorId".into(),
+            event
+                .x_property(GOOGLE_COLOR_ID_PROPERTY)
+                .filter(|c| !c.is_empty())
+                .map(|c| json!(c))
+                .unwrap_or(Value::Null),
+        );
+        body.insert("reminders".into(), reminders);
+        return Ok(Value::Object(body));
+    }
+
+    let mut body = Map::new();
+    body.insert(
+        "summary".into(),
+        event
+            .summary
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| json!(s))
+            .unwrap_or(Value::Null),
+    );
+    body.insert(
+        "description".into(),
+        event
+            .description
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| json!(s))
+            .unwrap_or(Value::Null),
+    );
+    body.insert(
+        "location".into(),
+        event
+            .location
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| json!(s))
+            .unwrap_or(Value::Null),
+    );
+    body.insert(
+        "start".into(),
+        event_time_to_google_value(&event.start, true),
+    );
+    body.insert(
+        "end".into(),
+        event_time_to_google_value(event.end.as_ref().unwrap_or(&event.start), true),
+    );
+    body.insert("status".into(), json!(status_to_google(event.status)));
+    body.insert(
+        "transparency".into(),
+        json!(availability_to_google(event.availability)),
+    );
+    body.insert(
+        "visibility".into(),
+        json!(visibility_to_google(event.visibility)),
+    );
+    body.insert("reminders".into(), reminders);
+    body.insert("sequence".into(), json!(event.sequence));
+    body.insert(
+        "colorId".into(),
+        event
+            .x_property(GOOGLE_COLOR_ID_PROPERTY)
+            .filter(|c| !c.is_empty())
+            .map(|c| json!(c))
+            .unwrap_or(Value::Null),
+    );
+
+    if let Some(ref rec) = event.recurrence {
+        body.insert("recurrence".into(), json!(recurrence_to_google(rec)));
+    } else if event.recurrence_id.is_none() {
+        body.insert("recurrence".into(), json!([]));
+    }
+
+    if let Some(conference_data) = conference_data_value(event)? {
+        body.insert("conferenceData".into(), conference_data);
+    }
+
+    Ok(Value::Object(body))
+}
+
+pub fn organizer_to_google_value(organizer: &Organizer) -> Value {
+    let mut map = Map::new();
+    map.insert("email".into(), json!(organizer.email));
+    if let Some(name) = organizer.name.as_deref().filter(|s| !s.is_empty()) {
+        map.insert("displayName".into(), json!(name));
+    }
+    Value::Object(map)
+}
+
+/// Validate Google's reminder limits (≤ 5 overrides, 0..=40320 minutes) and
+/// serialize `reminders`, preserving remote `email`/`popup` methods on match.
+pub fn validated_reminders_value(
+    event: &Event,
+    remote: Option<&google_calendar::types::Reminders>,
+) -> Result<Value> {
+    let offsets = validate_reminder_offsets(event)?;
+    let use_default = offsets.is_empty() && uses_default_reminders(event);
+    if use_default {
+        return Ok(json!({ "useDefault": true }));
+    }
+
+    let mut remote_overrides: Vec<_> = remote
+        .into_iter()
+        .flat_map(|reminders| &reminders.overrides)
+        .collect();
+    remote_overrides.sort_by_key(|reminder| (reminder.minutes, &reminder.method));
+
+    let overrides: Vec<Value> = offsets
+        .into_iter()
+        .map(|minutes| {
+            let method = remote_overrides
+                .iter()
+                .position(|reminder| reminder.minutes == minutes)
+                .map(|index| remote_overrides.remove(index).method.as_str())
+                .unwrap_or("popup");
+            json!({ "method": method, "minutes": minutes })
+        })
+        .collect();
+
+    Ok(json!({
+        "useDefault": false,
+        "overrides": overrides,
+    }))
+}
+
+pub(crate) fn validate_reminder_offsets(event: &Event) -> Result<Vec<i64>> {
+    let mut offsets: Vec<_> = event
+        .reminders
+        .iter()
+        .map(|reminder| reminder.minutes_before_start)
+        .collect();
+    ensure!(
+        offsets.len() <= 5,
+        "Google supports at most 5 reminder overrides; remove {} reminder(s)",
+        offsets.len().saturating_sub(5)
+    );
+    for minutes in &offsets {
+        ensure!(
+            (0..=40320).contains(minutes),
+            "Google reminder offset {minutes} is unsupported; use 0 to 40320 minutes before the event"
+        );
+    }
+    offsets.sort_unstable();
+    Ok(offsets)
+}
+
+pub(crate) fn uses_default_reminders(event: &Event) -> bool {
     event
         .x_property(GOOGLE_DEFAULT_REMINDERS_PROPERTY)
         .is_some_and(|value| value.eq_ignore_ascii_case("TRUE"))
+}
+
+fn status_to_google(status: Status) -> &'static str {
+    match status {
+        Status::Confirmed => "confirmed",
+        Status::Tentative => "tentative",
+        Status::Cancelled => "cancelled",
+    }
+}
+
+fn availability_to_google(availability: Availability) -> &'static str {
+    match availability {
+        Availability::Busy => "opaque",
+        Availability::Free => "transparent",
+    }
+}
+
+// None → "default" (inherit calendar visibility); Some(Public) → "public".
+fn visibility_to_google(visibility: Option<Visibility>) -> &'static str {
+    match visibility {
+        None => "default",
+        Some(Visibility::Public) => "public",
+        Some(Visibility::Private) => "private",
+        Some(Visibility::Confidential) => "confidential",
+    }
+}
+
+fn attendee_to_google_value(attendee: &Attendee) -> Value {
+    let mut map = Map::new();
+    map.insert("email".into(), json!(attendee.email));
+    if let Some(name) = attendee.name.as_deref().filter(|s| !s.is_empty()) {
+        map.insert("displayName".into(), json!(name));
+    }
+    map.insert(
+        "responseStatus".into(),
+        json!(
+            attendee
+                .status
+                .map(participation_status_to_google)
+                .unwrap_or("needsAction")
+        ),
+    );
+    Value::Object(map)
+}
+
+fn conference_data_value(event: &Event) -> Result<Option<Value>> {
+    let Some(cd) = event.x_property("X-GOOGLE-CONFERENCE").and_then(|url| {
+        google_meet_conference_data(url, &format!("{}-{}", event.uid.as_str(), event.sequence))
+    }) else {
+        return Ok(None);
+    };
+    Ok(Some(serde_json::to_value(cd)?))
 }
 
 fn google_meet_conference_data(
@@ -178,57 +374,54 @@ fn google_meet_conference_data(
     })
 }
 
-fn attendee_to_google(attendee: &Attendee) -> google_calendar::types::EventAttendee {
-    google_calendar::types::EventAttendee {
-        email: attendee.email.clone(),
-        display_name: attendee.name.clone().unwrap_or_default(),
-        response_status: attendee
-            .status
-            .map(participation_status_to_google)
-            .unwrap_or("needsAction")
-            .to_string(),
-        additional_guests: 0,
-        comment: String::new(),
-        id: String::new(),
-        optional: false,
-        organizer: false,
-        resource: false,
-        self_: false,
-    }
-}
-
-fn event_time_to_google(time: &EventTime) -> google_calendar::types::EventDateTime {
+fn event_time_to_google_value(time: &EventTime, clear_other: bool) -> Value {
     match time {
-        EventTime::Date(d) => google_calendar::types::EventDateTime {
-            date: Some(*d),
-            date_time: None,
-            time_zone: String::new(),
-        },
-        EventTime::DateTimeUtc(dt) => google_calendar::types::EventDateTime {
-            date: None,
-            date_time: Some(*dt),
-            time_zone: String::new(),
-        },
-        EventTime::DateTimeFloating(dt) => google_calendar::types::EventDateTime {
-            date: None,
-            date_time: Some(dt.and_utc()),
-            time_zone: String::new(),
-        },
-        EventTime::DateTimeZoned { datetime, tzid } => {
-            // Convert wall clock time in the given timezone to actual UTC instant
-            let utc_dt = if let Ok(tz) = tzid.parse::<caldir_core::Tz>() {
-                datetime
-                    .and_local_timezone(tz)
-                    .single()
-                    .map(|zoned| zoned.with_timezone(&chrono::Utc))
-                    .unwrap_or_else(|| datetime.and_utc())
+        EventTime::Date(d) => {
+            if clear_other {
+                json!({
+                    "date": d.format("%Y-%m-%d").to_string(),
+                    "dateTime": Value::Null,
+                    "timeZone": Value::Null,
+                })
             } else {
-                datetime.and_utc()
-            };
-            google_calendar::types::EventDateTime {
-                date: None,
-                date_time: Some(utc_dt),
-                time_zone: tzid.clone(),
+                json!({ "date": d.format("%Y-%m-%d").to_string() })
+            }
+        }
+        EventTime::DateTimeUtc(dt) => {
+            if clear_other {
+                json!({
+                    "dateTime": dt.to_rfc3339(),
+                    "date": Value::Null,
+                    "timeZone": Value::Null,
+                })
+            } else {
+                json!({ "dateTime": dt.to_rfc3339() })
+            }
+        }
+        EventTime::DateTimeFloating(dt) => {
+            if clear_other {
+                json!({
+                    "dateTime": dt.and_utc().to_rfc3339(),
+                    "date": Value::Null,
+                    "timeZone": Value::Null,
+                })
+            } else {
+                json!({ "dateTime": dt.and_utc().to_rfc3339() })
+            }
+        }
+        EventTime::DateTimeZoned { tzid, .. } => {
+            let utc = time.to_utc().to_rfc3339();
+            if clear_other {
+                json!({
+                    "dateTime": utc,
+                    "timeZone": tzid,
+                    "date": Value::Null,
+                })
+            } else {
+                json!({
+                    "dateTime": utc,
+                    "timeZone": tzid,
+                })
             }
         }
     }
@@ -238,19 +431,22 @@ fn event_time_to_google(time: &EventTime) -> google_calendar::types::EventDateTi
 fn recurrence_to_google(rec: &Recurrence) -> Vec<String> {
     let mut result = vec![format!("RRULE:{}", rec.rrule)];
     for exdate in &rec.exdates {
-        result.push(format_exdate_for_google(exdate));
+        result.push(format_recurrence_date_for_google("EXDATE", exdate));
+    }
+    for rdate in &rec.rdates {
+        result.push(format_recurrence_date_for_google("RDATE", rdate));
     }
     result
 }
 
-/// Format a single EventTime as an EXDATE string for Google Calendar API.
-fn format_exdate_for_google(time: &EventTime) -> String {
+/// Format a single EventTime as an EXDATE or RDATE string for Google Calendar API.
+fn format_recurrence_date_for_google(prop: &str, time: &EventTime) -> String {
     match time {
-        EventTime::Date(d) => format!("EXDATE;VALUE=DATE:{}", d.format("%Y%m%d")),
-        EventTime::DateTimeUtc(dt) => format!("EXDATE:{}", dt.format("%Y%m%dT%H%M%SZ")),
-        EventTime::DateTimeFloating(dt) => format!("EXDATE:{}", dt.format("%Y%m%dT%H%M%S")),
+        EventTime::Date(d) => format!("{prop};VALUE=DATE:{}", d.format("%Y%m%d")),
+        EventTime::DateTimeUtc(dt) => format!("{prop}:{}", dt.format("%Y%m%dT%H%M%SZ")),
+        EventTime::DateTimeFloating(dt) => format!("{prop}:{}", dt.format("%Y%m%dT%H%M%S")),
         EventTime::DateTimeZoned { datetime, tzid } => {
-            format!("EXDATE;TZID={}:{}", tzid, datetime.format("%Y%m%dT%H%M%S"))
+            format!("{prop};TZID={tzid}:{}", datetime.format("%Y%m%dT%H%M%S"))
         }
     }
 }
@@ -267,8 +463,8 @@ pub(crate) fn participation_status_to_google(status: ParticipationStatus) -> &'s
 #[cfg(test)]
 mod tests {
     use super::*;
-    use caldir_core::{Event, EventTime, Reminder, Visibility, XProperty};
-    use chrono::NaiveDate;
+    use caldir_core::{Event, EventTime, RecurrenceId, Reminder, Visibility, XProperty};
+    use chrono::{NaiveDate, TimeZone, Utc};
 
     fn sample_event() -> Event {
         Event::new(
@@ -282,31 +478,8 @@ mod tests {
         )
     }
 
-    // Google's API rejects reminder overrides with `minutes: 0` ("Missing
-    // override reminder minutes"), because the `google-calendar` crate strips
-    // zero-valued integers from the serialized JSON. A reminder that fires at
-    // event start must not be sent as an override.
     #[test]
-    fn zero_minute_reminder_is_stripped_to_avoid_google_400() {
-        let mut event = sample_event();
-        event.reminders = vec![Reminder {
-            minutes_before_start: 0,
-        }];
-
-        let google = event.to_google();
-        let reminders = google.reminders.expect("reminders always set");
-
-        assert!(
-            reminders.overrides.is_empty(),
-            "expected 0-minute reminder to be filtered out, got {:?}",
-            reminders.overrides
-        );
-        // With no surviving overrides or marker, send no reminders.
-        assert!(!reminders.use_default);
-    }
-
-    #[test]
-    fn zero_minute_reminder_is_stripped_but_other_reminders_pass_through() {
+    fn create_body_preserves_literal_zero_minute_reminder() {
         let mut event = sample_event();
         event.reminders = vec![
             Reminder {
@@ -317,12 +490,133 @@ mod tests {
             },
         ];
 
-        let google = event.to_google();
-        let reminders = google.reminders.expect("non-empty reminders");
+        let body = to_google_create_body(&event, None).unwrap();
+        let serialized = serde_json::to_string(&body).unwrap();
 
-        assert_eq!(reminders.overrides.len(), 1);
-        assert_eq!(reminders.overrides[0].minutes, 15);
-        assert!(!reminders.use_default);
+        assert!(serialized.contains("\"minutes\":0"), "{serialized}");
+        assert_eq!(
+            body["reminders"],
+            json!({
+                "useDefault": false,
+                "overrides": [
+                    {"method": "popup", "minutes": 0},
+                    {"method": "popup", "minutes": 15},
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn create_and_patch_bodies_omit_default_guest_permission_booleans() {
+        let event = sample_event();
+
+        for body in [
+            to_google_create_body(&event, None).unwrap(),
+            to_google_patch_body(&event, None).unwrap(),
+        ] {
+            assert!(body.get("guestsCanInviteOthers").is_none());
+            assert!(body.get("guestsCanModify").is_none());
+            assert!(body.get("guestsCanSeeOtherGuests").is_none());
+            assert!(body.get("anyoneCanAddSelf").is_none());
+            assert!(body.get("locked").is_none());
+        }
+    }
+
+    #[test]
+    fn patch_body_explicitly_clears_removed_fields_with_null_and_empty_recurrence() {
+        let mut event = sample_event();
+        event.summary = None;
+        event.description = None;
+        event.location = None;
+        event.recurrence = None;
+
+        let body = to_google_patch_body(&event, None).unwrap();
+
+        assert_eq!(body.get("summary"), Some(&Value::Null));
+        assert_eq!(body.get("description"), Some(&Value::Null));
+        assert_eq!(body.get("location"), Some(&Value::Null));
+        assert_eq!(body.get("colorId"), Some(&Value::Null));
+        assert_eq!(body.get("recurrence"), Some(&json!([])));
+        assert!(body.get("conferenceData").is_none());
+    }
+
+    #[test]
+    fn patch_body_for_recurring_override_omits_recurrence() {
+        let start = EventTime::DateTimeUtc(Utc.with_ymd_and_hms(2026, 7, 10, 9, 0, 0).unwrap());
+        let mut event = Event::new("Override", start.clone());
+        event.recurrence_id = Some(RecurrenceId::from_event_time(start));
+
+        let body = to_google_patch_body(&event, None).unwrap();
+
+        assert!(body.get("recurrence").is_none());
+    }
+
+    #[test]
+    fn patch_body_preserves_remote_email_reminder_methods() {
+        let mut event = sample_event();
+        event.reminders = vec![Reminder::from_minutes(0), Reminder::from_minutes(30)];
+        let remote = google_calendar::types::Reminders {
+            use_default: false,
+            overrides: vec![google_calendar::types::EventReminder {
+                method: "email".into(),
+                minutes: 30,
+            }],
+        };
+
+        let body = to_google_patch_body(&event, Some(&remote)).unwrap();
+
+        assert_eq!(
+            body["reminders"],
+            json!({
+                "useDefault": false,
+                "overrides": [
+                    {"method": "popup", "minutes": 0},
+                    {"method": "email", "minutes": 30},
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn create_and_patch_reject_invalid_reminder_limits() {
+        for offsets in [vec![-1], vec![40321], vec![5; 6]] {
+            let mut event = sample_event();
+            event.reminders = offsets.into_iter().map(Reminder::from_minutes).collect();
+            assert!(to_google_create_body(&event, None).is_err());
+            assert!(to_google_patch_body(&event, None).is_err());
+        }
+    }
+
+    #[test]
+    fn recurrence_round_trips_rdates() {
+        let mut rec = Recurrence::new("FREQ=WEEKLY;BYDAY=FR");
+        rec.exdates = vec![EventTime::Date(
+            NaiveDate::from_ymd_opt(2026, 1, 23).unwrap(),
+        )];
+        rec.rdates = vec![
+            EventTime::DateTimeZoned {
+                datetime: NaiveDate::from_ymd_opt(2026, 1, 26)
+                    .unwrap()
+                    .and_hms_opt(16, 0, 0)
+                    .unwrap(),
+                tzid: "Europe/Oslo".into(),
+            },
+            EventTime::Date(NaiveDate::from_ymd_opt(2026, 2, 1).unwrap()),
+        ];
+        let mut event = sample_event();
+        event.recurrence = Some(rec);
+
+        let body = to_google_create_body(&event, None).unwrap();
+
+        assert_eq!(
+            body["recurrence"],
+            json!([
+                "RRULE:FREQ=WEEKLY;BYDAY=FR",
+                "EXDATE;VALUE=DATE:20260123",
+                "RDATE;TZID=Europe/Oslo:20260126T160000",
+                "RDATE;VALUE=DATE:20260201",
+            ])
+        );
     }
 
     #[test]
@@ -332,13 +626,15 @@ mod tests {
             minutes_before_start: 30,
         }];
 
-        let google = event.to_google();
-        let reminders = google.reminders.expect("non-empty reminders");
+        let body = to_google_create_body(&event, None).unwrap();
 
-        assert_eq!(reminders.overrides.len(), 1);
-        assert_eq!(reminders.overrides[0].minutes, 30);
-        assert_eq!(reminders.overrides[0].method, "popup");
-        assert!(!reminders.use_default);
+        assert_eq!(
+            body["reminders"],
+            json!({
+                "useDefault": false,
+                "overrides": [{"method": "popup", "minutes": 30}],
+            })
+        );
     }
 
     #[test]
@@ -346,11 +642,12 @@ mod tests {
         let event = sample_event();
         assert!(event.reminders.is_empty());
 
-        let google = event.to_google();
-        let reminders = google.reminders.expect("reminders always set");
+        let body = to_google_create_body(&event, None).unwrap();
 
-        assert!(!reminders.use_default);
-        assert!(reminders.overrides.is_empty());
+        assert_eq!(
+            body["reminders"],
+            json!({"useDefault": false, "overrides": []})
+        );
     }
 
     #[test]
@@ -358,10 +655,9 @@ mod tests {
         let mut event = sample_event();
         event.x_properties = vec![XProperty::new(GOOGLE_DEFAULT_REMINDERS_PROPERTY, "TRUE")];
 
-        let reminders = event.to_google().reminders.expect("reminders always set");
+        let body = to_google_create_body(&event, None).unwrap();
 
-        assert!(reminders.use_default);
-        assert!(reminders.overrides.is_empty());
+        assert_eq!(body["reminders"], json!({"useDefault": true}));
     }
 
     #[test]
@@ -369,10 +665,12 @@ mod tests {
         let mut event = sample_event();
         event.x_properties = vec![XProperty::new(GOOGLE_DEFAULT_REMINDERS_PROPERTY, "FALSE")];
 
-        let reminders = event.to_google().reminders.expect("reminders always set");
+        let body = to_google_create_body(&event, None).unwrap();
 
-        assert!(!reminders.use_default);
-        assert!(reminders.overrides.is_empty());
+        assert_eq!(
+            body["reminders"],
+            json!({"useDefault": false, "overrides": []})
+        );
     }
 
     #[test]
@@ -380,9 +678,9 @@ mod tests {
         let mut event = sample_event();
         event.x_properties = vec![XProperty::new(GOOGLE_DEFAULT_REMINDERS_PROPERTY, "true")];
 
-        let reminders = event.to_google().reminders.expect("reminders always set");
+        let body = to_google_create_body(&event, None).unwrap();
 
-        assert!(reminders.use_default);
+        assert_eq!(body["reminders"], json!({"useDefault": true}));
     }
 
     #[test]
@@ -393,24 +691,23 @@ mod tests {
         }];
         event.x_properties = vec![XProperty::new(GOOGLE_DEFAULT_REMINDERS_PROPERTY, "TRUE")];
 
-        let reminders = event.to_google().reminders.expect("reminders always set");
+        let body = to_google_create_body(&event, None).unwrap();
 
-        assert!(!reminders.use_default);
-        assert_eq!(reminders.overrides.len(), 1);
-        assert_eq!(reminders.overrides[0].minutes, 20);
+        assert_eq!(
+            body["reminders"],
+            json!({
+                "useDefault": false,
+                "overrides": [{"method": "popup", "minutes": 20}],
+            })
+        );
     }
 
     #[test]
     fn no_reminders_serialise_with_explicit_use_default_false() {
-        let reminders = google_calendar::types::Reminders {
-            use_default: false,
-            overrides: vec![],
-        };
+        let event = sample_event();
+        let reminders = validated_reminders_value(&event, None).unwrap();
 
-        assert_eq!(
-            serde_json::to_value(reminders).unwrap(),
-            serde_json::json!({"useDefault": false})
-        );
+        assert_eq!(reminders, json!({"useDefault": false, "overrides": []}));
     }
 
     #[test]
@@ -419,23 +716,17 @@ mod tests {
         let mut event = sample_event();
         event.x_properties = vec![XProperty::new("X-GOOGLE-CONFERENCE", url)];
 
-        let google = event.to_google();
-        let conference = google
-            .conference_data
-            .expect("Google Meet conference data should be preserved");
+        let body = to_google_create_body(&event, None).unwrap();
+        let conference = &body["conferenceData"];
 
-        assert_eq!(conference.conference_id, "abc-defg-hij");
+        assert_eq!(conference["conferenceId"], "abc-defg-hij");
         assert_eq!(
-            conference
-                .conference_solution
-                .and_then(|solution| solution.key)
-                .map(|key| key.type_),
-            Some("hangoutsMeet".to_string())
+            conference["conferenceSolution"]["key"]["type"],
+            "hangoutsMeet"
         );
-        assert_eq!(conference.entry_points.len(), 1);
-        assert_eq!(conference.entry_points[0].entry_point_type, "video");
-        assert_eq!(conference.entry_points[0].uri, url);
-        assert!(conference.create_request.is_none());
+        assert_eq!(conference["entryPoints"][0]["entryPointType"], "video");
+        assert_eq!(conference["entryPoints"][0]["uri"], url);
+        assert!(conference.get("createRequest").is_none());
     }
 
     #[test]
@@ -445,24 +736,11 @@ mod tests {
         event.x_properties = vec![XProperty::new("X-GOOGLE-CONFERENCE", "")];
         let expected_request_id = format!("{}-3", event.uid.as_str());
 
-        let google = event.to_google();
-        let conference = google
-            .conference_data
-            .expect("empty Google Meet property should request a conference");
-        let request = conference
-            .create_request
-            .expect("conference creation request should be populated");
+        let body = to_google_create_body(&event, None).unwrap();
+        let request = &body["conferenceData"]["createRequest"];
 
-        assert!(conference.entry_points.is_empty());
-        assert!(conference.conference_solution.is_none());
-        assert_eq!(request.request_id, expected_request_id);
-        assert_eq!(
-            request
-                .conference_solution_key
-                .map(|key| key.type_)
-                .as_deref(),
-            Some("hangoutsMeet")
-        );
+        assert_eq!(request["requestId"], expected_request_id);
+        assert_eq!(request["conferenceSolutionKey"]["type"], "hangoutsMeet");
     }
 
     #[test]
@@ -470,13 +748,9 @@ mod tests {
         let mut event = sample_event();
         event.x_properties = vec![XProperty::new("X-GOOGLE-CONFERENCE", " \t ")];
 
-        let conference = event
-            .to_google()
-            .conference_data
-            .expect("whitespace Google Meet property should request a conference");
+        let body = to_google_create_body(&event, None).unwrap();
 
-        assert!(conference.create_request.is_some());
-        assert!(conference.entry_points.is_empty());
+        assert!(body["conferenceData"].get("createRequest").is_some());
     }
 
     #[test]
@@ -487,12 +761,22 @@ mod tests {
             "https://zoom.us/j/123456789",
         )];
 
-        assert!(event.to_google().conference_data.is_none());
+        assert!(
+            to_google_create_body(&event, None)
+                .unwrap()
+                .get("conferenceData")
+                .is_none()
+        );
     }
 
     #[test]
     fn event_without_conference_x_property_has_no_conference_data() {
-        assert!(sample_event().to_google().conference_data.is_none());
+        assert!(
+            to_google_create_body(&sample_event(), None)
+                .unwrap()
+                .get("conferenceData")
+                .is_none()
+        );
     }
 
     #[test]
@@ -500,9 +784,10 @@ mod tests {
         let mut event = sample_event();
         event.visibility = Some(Visibility::Private);
 
-        let google = event.to_google();
-
-        assert_eq!(google.visibility, "private");
+        assert_eq!(
+            to_google_create_body(&event, None).unwrap()["visibility"],
+            "private"
+        );
     }
 
     #[test]
@@ -510,33 +795,31 @@ mod tests {
         let mut event = sample_event();
         event.visibility = Some(Visibility::Confidential);
 
-        let google = event.to_google();
-
-        assert_eq!(google.visibility, "confidential");
+        assert_eq!(
+            to_google_create_body(&event, None).unwrap()["visibility"],
+            "confidential"
+        );
     }
 
-    // Unspecified visibility maps to Google's "default" ("inherit calendar
-    // visibility"), avoiding pinning the event when the calendar itself has a
-    // different default.
     #[test]
     fn unspecified_visibility_serializes_as_default() {
         let mut event = sample_event();
         event.visibility = None;
 
-        let google = event.to_google();
-
-        assert_eq!(google.visibility, "default");
+        assert_eq!(
+            to_google_create_body(&event, None).unwrap()["visibility"],
+            "default"
+        );
     }
 
-    // An explicit Some(Public) is distinct from unspecified and is pinned as
-    // "public" so the distinction round-trips.
     #[test]
     fn public_visibility_serializes_as_public() {
         let mut event = sample_event();
         event.visibility = Some(Visibility::Public);
 
-        let google = event.to_google();
-
-        assert_eq!(google.visibility, "public");
+        assert_eq!(
+            to_google_create_body(&event, None).unwrap()["visibility"],
+            "public"
+        );
     }
 }

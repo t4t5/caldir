@@ -59,30 +59,6 @@ impl SessionStore {
         Ok(session)
     }
 
-    /// Build a `google_calendar::Client` for an existing session.
-    /// `AuthMode::Hosted` doesn't need app_config_store but takes it for symmetry.
-    pub fn client(&self, session: &Session, app_config_store: &AppConfigStore) -> Result<Client> {
-        match session.auth_mode() {
-            AuthMode::Hosted => Ok(Client::new(
-                String::new(),
-                String::new(),
-                String::new(),
-                session.data.access_token.clone(),
-                session.data.refresh_token.clone(),
-            )),
-            AuthMode::Local => {
-                let app_config = app_config_store.load()?;
-                Ok(Client::new(
-                    app_config.client_id,
-                    app_config.client_secret,
-                    String::new(),
-                    session.data.access_token.clone(),
-                    session.data.refresh_token.clone(),
-                ))
-            }
-        }
-    }
-
     async fn refresh(
         &self,
         session: &mut Session,

@@ -12,16 +12,29 @@ use crate::constants::{
 pub trait FromGoogle {
     fn from_google(event: google_calendar::types::Event) -> Result<Self>
     where
+        Self: Sized,
+    {
+        Self::from_google_with_tz(event, None)
+    }
+
+    fn from_google_with_tz(
+        event: google_calendar::types::Event,
+        calendar_tz: Option<&str>,
+    ) -> Result<Self>
+    where
         Self: Sized;
 }
 
 impl FromGoogle for Event {
-    fn from_google(event: google_calendar::types::Event) -> Result<Self> {
-        let start = google_dt_to_event_time(event.start.as_ref()).ok_or_else(|| {
-            anyhow::anyhow!("Event has no start time ({})", describe_event(&event))
-        })?;
+    fn from_google_with_tz(
+        event: google_calendar::types::Event,
+        calendar_tz: Option<&str>,
+    ) -> Result<Self> {
+        let start = google_dt_to_event_time_with_tz(event.start.as_ref(), calendar_tz).ok_or_else(
+            || anyhow::anyhow!("Event has no start time ({})", describe_event(&event)),
+        )?;
 
-        let end = google_dt_to_event_time(event.end.as_ref())
+        let end = google_dt_to_event_time_with_tz(event.end.as_ref(), calendar_tz)
             .ok_or_else(|| anyhow::anyhow!("Event has no end time ({})", describe_event(&event)))?;
 
         let status = match event.status.as_str() {
@@ -32,8 +45,17 @@ impl FromGoogle for Event {
 
         let recurrence = parse_google_recurrence(&event.recurrence);
 
-        let recurrence_id = google_dt_to_event_time(event.original_start_time.as_ref())
-            .map(RecurrenceId::from_event_time);
+        let original_start_fallback = event
+            .start
+            .as_ref()
+            .map(|s| s.time_zone.as_str())
+            .filter(|tz| !tz.is_empty())
+            .or(calendar_tz);
+        let recurrence_id = google_dt_to_event_time_with_tz(
+            event.original_start_time.as_ref(),
+            original_start_fallback,
+        )
+        .map(RecurrenceId::from_event_time);
 
         // Overrides become VALARMs. The default state is carried separately so
         // the local file does not pin today's calendar defaults.
@@ -87,12 +109,16 @@ impl FromGoogle for Event {
             })
             .collect();
 
-        let conference_url = event.conference_data.as_ref().and_then(|cd| {
-            cd.entry_points
-                .iter()
-                .find(|ep| ep.entry_point_type == "video")
-                .map(|ep| ep.uri.clone())
-        });
+        let conference_url = event
+            .conference_data
+            .as_ref()
+            .and_then(|cd| {
+                cd.entry_points
+                    .iter()
+                    .find(|ep| ep.entry_point_type == "video" && !ep.uri.is_empty())
+                    .map(|ep| ep.uri.clone())
+            })
+            .or_else(|| (!event.hangout_link.is_empty()).then(|| event.hangout_link.clone()));
 
         let mut x_properties = Vec::new();
         // Store Google's event ID for API calls (updates, deletes)
@@ -153,20 +179,34 @@ impl FromGoogle for Event {
 /// Google returns entries like:
 /// - `"RRULE:FREQ=WEEKLY;BYDAY=MO"`
 /// - `"EXDATE;TZID=America/New_York:20240108T100000"`
-/// - `"EXDATE:20240108T100000Z"`
+/// - `"RDATE:20240108T100000Z"`
 fn parse_google_recurrence(entries: &[String]) -> Option<Recurrence> {
     let rrule = entries
         .iter()
         .find(|s| s.starts_with("RRULE:"))
         .map(|s| s.strip_prefix("RRULE:").unwrap().to_string())?;
 
-    let exdates: Vec<EventTime> = entries
+    let exdates = parse_google_recurrence_dates(entries, "EXDATE");
+    let rdates = parse_google_recurrence_dates(entries, "RDATE");
+
+    Some(Recurrence {
+        rrule,
+        exdates,
+        rdates,
+    })
+}
+
+fn parse_google_recurrence_dates(entries: &[String], prop: &str) -> Vec<EventTime> {
+    entries
         .iter()
-        .filter(|s| s.starts_with("EXDATE"))
+        .filter(|s| {
+            s.strip_prefix(prop)
+                .is_some_and(|rest| rest.starts_with(':') || rest.starts_with(';'))
+        })
         .filter_map(|s| {
-            // Format: "EXDATE;TZID=America/New_York:20240108T100000" or "EXDATE:20240108T100000Z"
+            // Format: "EXDATE;TZID=America/New_York:20240108T100000" or "RDATE:20240108T100000Z"
             let (params_part, value) = s.split_once(':')?;
-            let params_str = params_part.strip_prefix("EXDATE").unwrap_or("");
+            let params_str = params_part.strip_prefix(prop).unwrap_or("");
             let params_str = params_str.strip_prefix(';').unwrap_or(params_str);
 
             let tzid = params_str
@@ -178,22 +218,20 @@ fn parse_google_recurrence(entries: &[String]) -> Option<Recurrence> {
             Some(
                 value
                     .split(',')
-                    .filter_map(|s| parse_google_exdate(s.trim(), &tzid, is_date))
+                    .filter_map(|s| parse_google_recurrence_date(s.trim(), &tzid, is_date))
                     .collect::<Vec<_>>(),
             )
         })
         .flatten()
-        .collect();
-
-    Some(Recurrence {
-        rrule,
-        exdates,
-        rdates: Vec::new(),
-    })
+        .collect()
 }
 
-/// Parse a single EXDATE value string into an EventTime.
-fn parse_google_exdate(s: &str, tzid: &Option<String>, is_date: bool) -> Option<EventTime> {
+/// Parse a single EXDATE/RDATE value string into an EventTime.
+fn parse_google_recurrence_date(
+    s: &str,
+    tzid: &Option<String>,
+    is_date: bool,
+) -> Option<EventTime> {
     if is_date {
         chrono::NaiveDate::parse_from_str(s, "%Y%m%d")
             .ok()
@@ -221,30 +259,50 @@ fn describe_event(event: &google_calendar::types::Event) -> String {
     serde_json::to_string(event).unwrap_or_else(|_| format!("id={}", event.id))
 }
 
+/// True when any timed field on `event` omits its own `timeZone`, so the
+/// calendar's default timezone is needed to avoid falling back to UTC.
+pub fn needs_calendar_zone(event: &google_calendar::types::Event) -> bool {
+    [
+        event.start.as_ref(),
+        event.end.as_ref(),
+        event.original_start_time.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|dt| dt.date_time.is_some() && dt.time_zone.is_empty())
+}
+
 /// Convert a Google `EventDateTime` (used for start/end/originalStartTime) into our `EventTime`.
-/// Returns `None` if the field is absent or carries neither a `dateTime` nor a `date`.
-pub fn google_dt_to_event_time(
+/// Falls back to `fallback_tz` when Google omits `timeZone` on a timed event.
+pub fn google_dt_to_event_time_with_tz(
     dt: Option<&google_calendar::types::EventDateTime>,
+    fallback_tz: Option<&str>,
 ) -> Option<EventTime> {
     let dt = dt?;
     if let Some(d) = dt.date_time {
-        Some(utc_to_zoned(d, &dt.time_zone))
+        Some(utc_to_zoned(d, &dt.time_zone, fallback_tz))
     } else {
         dt.date.map(EventTime::Date)
     }
 }
 
-/// Convert a UTC datetime to a zoned datetime using Google's timezone field.
-/// Falls back to DateTimeUtc if no timezone is provided or the timezone is invalid.
-fn utc_to_zoned(dt: chrono::DateTime<chrono::Utc>, time_zone: &str) -> EventTime {
-    if !time_zone.is_empty()
-        && let Ok(tz) = time_zone.parse::<caldir_core::Tz>()
-    {
-        let zoned = dt.with_timezone(&tz);
-        return EventTime::DateTimeZoned {
-            datetime: zoned.naive_local(),
-            tzid: time_zone.to_string(),
-        };
+/// Convert a UTC datetime to a zoned datetime using Google's timezone field,
+/// falling back to `fallback_tz`, then `DateTimeUtc`.
+fn utc_to_zoned(
+    dt: chrono::DateTime<chrono::Utc>,
+    time_zone: &str,
+    fallback_tz: Option<&str>,
+) -> EventTime {
+    for candidate in [Some(time_zone), fallback_tz].into_iter().flatten() {
+        if !candidate.is_empty()
+            && let Ok(tz) = candidate.parse::<caldir_core::Tz>()
+        {
+            let zoned = dt.with_timezone(&tz);
+            return EventTime::DateTimeZoned {
+                datetime: zoned.naive_local(),
+                tzid: candidate.to_string(),
+            };
+        }
     }
     EventTime::DateTimeUtc(dt)
 }
@@ -262,7 +320,7 @@ fn google_to_participation_status(google_status: &str) -> Option<ParticipationSt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::google_event::ToGoogle;
+    use crate::google_event::to_google_create_body;
     use google_calendar::types as g;
 
     fn empty_event() -> g::Event {
@@ -530,7 +588,9 @@ mod tests {
             .x_properties
             .push(XProperty::new(GOOGLE_DEFAULT_REMINDERS_PROPERTY, "TRUE"));
 
-        let round_tripped = Event::from_google(event.to_google()).unwrap();
+        let wire: g::Event =
+            serde_json::from_value(to_google_create_body(&event, None).unwrap()).unwrap();
+        let round_tripped = Event::from_google(wire).unwrap();
 
         assert_eq!(
             round_tripped.x_property(GOOGLE_DEFAULT_REMINDERS_PROPERTY),
@@ -542,11 +602,126 @@ mod tests {
     fn no_reminders_marker_is_not_added_during_round_trip() {
         let event = Event::from_google(minimal_event()).unwrap();
 
-        let round_tripped = Event::from_google(event.to_google()).unwrap();
+        let wire: g::Event =
+            serde_json::from_value(to_google_create_body(&event, None).unwrap()).unwrap();
+        let round_tripped = Event::from_google(wire).unwrap();
 
         assert_eq!(
             round_tripped.x_property(GOOGLE_DEFAULT_REMINDERS_PROPERTY),
             None
+        );
+    }
+
+    #[test]
+    fn hangout_link_is_used_when_conference_data_is_absent() {
+        let mut ge = minimal_event();
+        ge.hangout_link = "https://meet.google.com/xyz-abcd-efg".into();
+
+        let event = Event::from_google(ge).unwrap();
+
+        assert_eq!(
+            event.url.as_deref(),
+            Some("https://meet.google.com/xyz-abcd-efg")
+        );
+        assert_eq!(
+            event.x_property("X-GOOGLE-CONFERENCE"),
+            Some("https://meet.google.com/xyz-abcd-efg")
+        );
+    }
+
+    #[test]
+    fn conference_data_video_entry_point_wins_over_hangout_link() {
+        let mut ge = minimal_event();
+        ge.hangout_link = "https://meet.google.com/old-link".into();
+        ge.conference_data = Some(
+            serde_json::from_value(serde_json::json!({
+                "entryPoints": [
+                    {"entryPointType": "video", "uri": "https://meet.google.com/new-link"}
+                ]
+            }))
+            .unwrap(),
+        );
+
+        let event = Event::from_google(ge).unwrap();
+
+        assert_eq!(
+            event.url.as_deref(),
+            Some("https://meet.google.com/new-link")
+        );
+    }
+
+    #[test]
+    fn omits_event_timezone_falls_back_to_calendar_timezone() {
+        let mut ge = minimal_event();
+        ge.start.as_mut().unwrap().time_zone = String::new();
+        ge.end.as_mut().unwrap().time_zone = String::new();
+        ge.original_start_time = Some(g::EventDateTime {
+            date_time: Some("2026-01-16T15:00:00Z".parse().unwrap()),
+            time_zone: String::new(),
+            ..empty_dt()
+        });
+
+        let event = Event::from_google_with_tz(ge, Some("America/New_York")).unwrap();
+
+        let expected = EventTime::DateTimeZoned {
+            datetime: "2026-01-16T10:00:00".parse().unwrap(),
+            tzid: "America/New_York".into(),
+        };
+        assert_eq!(event.start, expected);
+        assert_eq!(
+            event.recurrence_id.as_ref().unwrap().as_event_time(),
+            &expected
+        );
+    }
+
+    #[test]
+    fn original_start_time_prefers_start_timezone_over_calendar_timezone() {
+        let mut ge = minimal_event();
+        ge.original_start_time = Some(g::EventDateTime {
+            date_time: Some("2026-01-16T15:00:00Z".parse().unwrap()),
+            time_zone: String::new(),
+            ..empty_dt()
+        });
+
+        let event = Event::from_google_with_tz(ge, Some("America/New_York")).unwrap();
+
+        assert_eq!(
+            event.recurrence_id.as_ref().unwrap().as_event_time(),
+            &EventTime::DateTimeZoned {
+                datetime: "2026-01-16T16:00:00".parse().unwrap(),
+                tzid: "Europe/Oslo".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn parses_rdates_alongside_rrule_and_exdates() {
+        let mut ge = minimal_event();
+        ge.recurrence = vec![
+            "RRULE:FREQ=WEEKLY;BYDAY=FR".into(),
+            "EXDATE;TZID=Europe/Oslo:20260123T160000".into(),
+            "RDATE;TZID=Europe/Oslo:20260126T160000,20260128T160000".into(),
+            "RDATE;VALUE=DATE:20260201".into(),
+        ];
+
+        let event = Event::from_google(ge).unwrap();
+        let rec = event.recurrence.unwrap();
+
+        assert_eq!(rec.rrule, "FREQ=WEEKLY;BYDAY=FR");
+        assert_eq!(rec.exdates.len(), 1);
+        assert_eq!(
+            rec.rdates,
+            vec![
+                EventTime::DateTimeZoned {
+                    datetime: "2026-01-26T16:00:00".parse().unwrap(),
+                    tzid: "Europe/Oslo".into(),
+                },
+                EventTime::DateTimeZoned {
+                    datetime: "2026-01-28T16:00:00".parse().unwrap(),
+                    tzid: "Europe/Oslo".into(),
+                },
+                EventTime::Date("2026-02-01".parse().unwrap()),
+            ]
         );
     }
 }

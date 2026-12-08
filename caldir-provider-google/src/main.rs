@@ -4,6 +4,7 @@ mod app_config;
 mod commands;
 mod constants;
 mod event_id;
+mod google_api;
 mod google_event;
 mod notifications;
 mod remote_config;

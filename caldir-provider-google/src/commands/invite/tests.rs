@@ -1,4 +1,5 @@
 use super::*;
+use crate::constants::GOOGLE_DEFAULT_REMINDERS_PROPERTY;
 use crate::google_event::FromGoogle;
 use caldir_core::{ParticipationStatus, Reminder, XProperty};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -190,19 +191,16 @@ fn maximum_offset_and_five_overrides_are_supported() {
 }
 
 struct TestServer {
-    url: Url,
+    base_url: String,
     requests: mpsc::UnboundedReceiver<(String, Value)>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl TestServer {
-    async fn new(event_id: &str, get_status: u16, get_body: String) -> Self {
+    async fn new(get_status: u16, get_body: String) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let mut url = event_url("me@example.com", event_id);
-        url.set_scheme("http").unwrap();
-        url.set_host(Some("127.0.0.1")).unwrap();
-        url.set_port(Some(address.port())).unwrap();
+        let base_url = format!("http://{address}/calendar/v3");
         let (tx, requests) = mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
             loop {
@@ -244,10 +242,14 @@ impl TestServer {
             }
         });
         Self {
-            url,
+            base_url,
             requests,
             task,
         }
+    }
+
+    fn api(&self) -> GoogleApi {
+        GoogleApi::with_base_url(&self.base_url, "test-token").unwrap()
     }
 
     fn take_requests(&mut self) -> Vec<(String, Value)> {
@@ -276,10 +278,16 @@ async fn get_and_patch_use_exact_standalone_or_recurring_instance_id() {
         }
         let mut event = local_invite(&remote);
         event.reminders.push(Reminder::from_minutes(60));
-        let mut server = TestServer::new(event_id, 200, remote.to_string()).await;
-        patch_personal_fields_at_url("test-token", server.url.clone(), &event, "me@example.com")
-            .await
-            .unwrap();
+        let mut server = TestServer::new(200, remote.to_string()).await;
+        patch_invite_personal_fields(
+            &server.api(),
+            "me@example.com",
+            event_id,
+            &event,
+            "me@example.com",
+        )
+        .await
+        .unwrap();
         let requests = server.take_requests();
         assert_eq!(requests.len(), 2);
         assert_eq!(
@@ -310,10 +318,11 @@ async fn failed_lookup_or_decode_prevents_patch() {
         (500, "server error"),
         (200, "invalid JSON"),
     ] {
-        let mut server = TestServer::new("series_20260918T140000Z", status, body.into()).await;
-        let error = patch_personal_fields_at_url(
-            "test-token",
-            server.url.clone(),
+        let mut server = TestServer::new(status, body.into()).await;
+        let error = patch_invite_personal_fields(
+            &server.api(),
+            "me@example.com",
+            "series_20260918T140000Z",
             &event,
             "me@example.com",
         )
@@ -325,10 +334,37 @@ async fn failed_lookup_or_decode_prevents_patch() {
                 .contains("before updating personal fields")
         );
         let requests = server.take_requests();
-        assert_eq!(requests.len(), 1);
-        assert!(requests[0].0.starts_with("GET "));
-        assert!(requests[0].0.contains("/events/series_20260918T140000Z "));
+        assert!(!requests.is_empty());
+        assert!(requests.iter().all(|(line, _)| line.starts_with("GET ")));
+        assert!(
+            requests
+                .iter()
+                .all(|(line, _)| line.contains("/events/series_20260918T140000Z "))
+        );
     }
+}
+
+#[tokio::test]
+async fn cancelled_invitation_prevents_patch() {
+    let mut remote = google_invite(overrides(&[]));
+    remote["status"] = json!("cancelled");
+    let event = local_invite(&remote);
+    let mut server = TestServer::new(200, remote.to_string()).await;
+
+    let error = patch_invite_personal_fields(
+        &server.api(),
+        "me@example.com",
+        "invite",
+        &event,
+        "me@example.com",
+    )
+    .await
+    .unwrap_err();
+
+    assert!(error.to_string().contains("deleted"), "{error}");
+    let requests = server.take_requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].0.starts_with("GET "));
 }
 
 #[tokio::test]
@@ -342,10 +378,11 @@ async fn unsupported_reminders_prevent_patch() {
     ] {
         let mut event = local_invite(&remote);
         event.reminders = offsets.into_iter().map(Reminder::from_minutes).collect();
-        let mut server = TestServer::new("invite", 200, remote.to_string()).await;
-        let error = patch_personal_fields_at_url(
-            "test-token",
-            server.url.clone(),
+        let mut server = TestServer::new(200, remote.to_string()).await;
+        let error = patch_invite_personal_fields(
+            &server.api(),
+            "me@example.com",
+            "invite",
             &event,
             "me@example.com",
         )

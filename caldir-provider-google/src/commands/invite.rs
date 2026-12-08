@@ -1,76 +1,37 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use caldir_core::Event;
 use google_calendar::types::Reminders;
 use serde_json::{Value, json};
-use url::Url;
 
-use crate::constants::GOOGLE_DEFAULT_REMINDERS_PROPERTY;
-use crate::google_event::to_google::participation_status_to_google;
-use crate::session::Session;
+use crate::google_api::GoogleApi;
+use crate::google_event::to_google::{
+    participation_status_to_google, uses_default_reminders, validate_reminder_offsets,
+};
 
 /// Update our response and personal reminders on an invitation.
 pub(crate) async fn patch_invite_personal_fields(
-    session: &Session,
+    api: &GoogleApi,
     calendar_id: &str,
     event_id: &str,
     event: &Event,
     account_email: &str,
 ) -> Result<google_calendar::types::Event> {
-    let url = event_url(calendar_id, event_id);
-    patch_personal_fields_at_url(session.access_token(), url, event, account_email).await
-}
-
-fn event_url(calendar_id: &str, event_id: &str) -> Url {
-    let mut url = Url::parse("https://www.googleapis.com/calendar/v3/calendars/").unwrap();
-    url.path_segments_mut()
-        .unwrap()
-        .pop_if_empty()
-        .extend([calendar_id, "events", event_id]);
-    url
-}
-
-async fn patch_personal_fields_at_url(
-    access_token: &str,
-    url: Url,
-    event: &Event,
-    account_email: &str,
-) -> Result<google_calendar::types::Event> {
-    let client = reqwest::Client::new();
-    // Read the exact instance being patched, preserving Google's reminder methods.
-    let response = client
-        .get(url.clone())
-        .bearer_auth(access_token)
-        .send()
+    // Read the exact instance being patched, preserving Google's reminder methods
+    // and refusing to revive a deleted event.
+    let remote = api
+        .get_event(calendar_id, event_id)
         .await
         .context("failed to fetch invitation before updating personal fields")?;
-    if !response.status().is_success() {
-        bail!(
-            "failed to fetch invitation before updating personal fields: {}",
-            response.text().await.unwrap_or_default()
-        );
+
+    if remote.status == "cancelled" {
+        bail!("cannot update invitation {event_id}: event was deleted on Google Calendar");
     }
-    let remote: google_calendar::types::Event = response
-        .json()
-        .await
-        .context("failed to decode invitation before updating personal fields")?;
+
     let body = invite_patch_body(event, account_email, remote.reminders.as_ref())?;
 
-    let response = client
-        .patch(url)
-        .bearer_auth(access_token)
-        .json(&body)
-        .send()
-        .await?;
-
-    if !response.status().is_success() {
-        let error_text = response.text().await.unwrap_or_default();
-        bail!(
-            "failed to update invitation personal fields: {}",
-            error_text
-        );
-    }
-
-    Ok(response.json().await?)
+    api.patch_event(calendar_id, event_id, &[], &body)
+        .await
+        .context("failed to update invitation personal fields")
 }
 
 fn invite_patch_body(
@@ -100,27 +61,8 @@ fn invite_patch_body(
 }
 
 fn changed_reminders(event: &Event, remote: Option<&Reminders>) -> Result<Option<Value>> {
-    let mut offsets: Vec<_> = event
-        .reminders
-        .iter()
-        .map(|reminder| reminder.minutes_before_start)
-        .collect();
-    ensure!(
-        offsets.len() <= 5,
-        "Google supports at most 5 reminder overrides; remove {} reminder(s)",
-        offsets.len().saturating_sub(5)
-    );
-    for minutes in &offsets {
-        ensure!(
-            (0..=40320).contains(minutes),
-            "Google reminder offset {minutes} is unsupported; use 0 to 40320 minutes before the event"
-        );
-    }
-    offsets.sort_unstable();
-    let use_default = offsets.is_empty()
-        && event
-            .x_property(GOOGLE_DEFAULT_REMINDERS_PROPERTY)
-            .is_some_and(|value| value.eq_ignore_ascii_case("TRUE"));
+    let offsets = validate_reminder_offsets(event)?;
+    let use_default = offsets.is_empty() && uses_default_reminders(event);
 
     let mut remote_overrides: Vec<_> = remote
         .into_iter()
