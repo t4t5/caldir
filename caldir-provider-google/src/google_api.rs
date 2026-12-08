@@ -81,20 +81,11 @@ pub(crate) struct GoogleApi {
 
 impl GoogleApi {
     pub fn new(access_token: &str) -> Self {
-        Self::with_base_url(GOOGLE_API_BASE_URL, access_token)
+        Self::with_base_url(GOOGLE_API_BASE_URL, access_token, Duration::from_secs(1))
             .expect("valid static Google API base URL")
     }
 
-    pub fn with_base_url(base_url: &str, access_token: &str) -> Result<Self> {
-        let backoff = if cfg!(test) {
-            Duration::from_millis(1)
-        } else {
-            Duration::from_secs(1)
-        };
-        Self::with_base_url_and_backoff(base_url, access_token, backoff)
-    }
-
-    fn with_base_url_and_backoff(
+    pub(crate) fn with_base_url(
         base_url: &str,
         access_token: &str,
         backoff_base: Duration,
@@ -427,11 +418,8 @@ fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_server;
     use reqwest::header::HeaderValue;
-    use std::sync::Arc;
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::TcpListener;
-    use tokio::sync::Mutex;
 
     #[test]
     fn build_url_encodes_hash_and_reserved_characters() {
@@ -546,66 +534,6 @@ mod tests {
         assert_eq!(parse_retry_after(&headers), Some(Duration::from_secs(12)));
     }
 
-    type MockResponse = (u16, Vec<(&'static str, &'static str)>, String);
-
-    async fn spawn_mock_server(responses: Vec<MockResponse>) -> (String, Arc<Mutex<Vec<String>>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let seen_clone = Arc::clone(&seen);
-        let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(responses)));
-
-        tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let mut reader = BufReader::new(stream);
-                let mut req_line = String::new();
-                if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
-                    continue;
-                }
-                let mut content_length = 0usize;
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).await.unwrap();
-                    if line == "\r\n" || line.is_empty() {
-                        break;
-                    }
-                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                        content_length = v.trim().parse().unwrap_or(0);
-                    }
-                }
-                let mut body = vec![0u8; content_length];
-                if content_length > 0 {
-                    reader.read_exact(&mut body).await.unwrap();
-                }
-                seen_clone.lock().await.push(req_line.trim().to_string());
-
-                let (status, extra_headers, resp_body) = queue
-                    .lock()
-                    .await
-                    .pop_front()
-                    .unwrap_or((500, vec![], "unexpected request".into()));
-                let mut resp = format!(
-                    "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
-                    resp_body.len()
-                );
-                for (k, v) in extra_headers {
-                    resp.push_str(&format!("{k}: {v}\r\n"));
-                }
-                resp.push_str("\r\n");
-                resp.push_str(&resp_body);
-
-                let mut stream = reader.into_inner();
-                let _ = stream.write_all(resp.as_bytes()).await;
-                let _ = stream.shutdown().await;
-            }
-        });
-
-        (format!("http://{addr}/calendar/v3"), seen)
-    }
-
     #[tokio::test]
     async fn retries_google_403_rate_limit_and_returns_time_zone() {
         let rate_limit =
@@ -613,14 +541,11 @@ mod tests {
         let ok_page =
             r#"{"timeZone":"Europe/Stockholm","items":[{"id":"e1","iCalUID":"u1@google.com"}]}"#
                 .to_string();
-        let (base_url, seen) = spawn_mock_server(vec![
+        let (api, seen) = test_server::spawn(vec![
             (403, vec![("retry-after-ms", "1")], rate_limit),
             (200, vec![], ok_page),
         ])
         .await;
-
-        let api = GoogleApi::with_base_url_and_backoff(&base_url, "tok", Duration::from_millis(1))
-            .unwrap();
         let list = api
             .list_events("en.usa#holiday@group.v.calendar.google.com", "", "")
             .await
@@ -632,29 +557,25 @@ mod tests {
         let requests = seen.lock().await;
         assert_eq!(requests.len(), 2);
         assert!(
-            requests[0].contains("/calendars/en.usa%23holiday@group.v.calendar.google.com/events?")
+            requests[0]
+                .line
+                .contains("/calendars/en.usa%23holiday@group.v.calendar.google.com/events?")
         );
     }
 
     #[tokio::test]
     async fn aborts_on_duplicate_next_page_token() {
         let page = r#"{"nextPageToken":"stuck","items":[]}"#.to_string();
-        let (base_url, _) =
-            spawn_mock_server(vec![(200, vec![], page.clone()), (200, vec![], page)]).await;
-
-        let api = GoogleApi::with_base_url_and_backoff(&base_url, "tok", Duration::from_millis(1))
-            .unwrap();
+        let (api, _) =
+            test_server::spawn(vec![(200, vec![], page.clone()), (200, vec![], page)]).await;
         let err = api.list_events("primary", "", "").await.unwrap_err();
         assert!(err.to_string().contains("duplicate nextPageToken"));
     }
 
     #[tokio::test]
     async fn post_does_not_retry_on_500() {
-        let (base_url, seen) =
-            spawn_mock_server(vec![(500, vec![], r#"{"error":"boom"}"#.to_string())]).await;
-
-        let api = GoogleApi::with_base_url_and_backoff(&base_url, "tok", Duration::from_millis(1))
-            .unwrap();
+        let (api, seen) =
+            test_server::spawn(vec![(500, vec![], r#"{"error":"boom"}"#.to_string())]).await;
         let err = api
             .insert_event("primary", &SendUpdates::None, &serde_json::json!({}))
             .await
@@ -665,7 +586,7 @@ mod tests {
 
     #[tokio::test]
     async fn delete_treats_404_and_410_as_ok_and_errors_on_403_forbidden() {
-        let (base_url, _) = spawn_mock_server(vec![
+        let (api, _) = test_server::spawn(vec![
             (404, vec![], String::new()),
             (410, vec![], String::new()),
             (
@@ -675,9 +596,6 @@ mod tests {
             ),
         ])
         .await;
-
-        let api = GoogleApi::with_base_url_and_backoff(&base_url, "tok", Duration::from_millis(1))
-            .unwrap();
         api.delete_event("primary", "e1", &SendUpdates::None)
             .await
             .unwrap();

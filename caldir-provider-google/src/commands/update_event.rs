@@ -1,12 +1,12 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use caldir_core::provider::ProviderStorage;
 use caldir_core::rpc::UpdateEvent;
-use caldir_core::{Event, ParticipationStatus, Status};
+use caldir_core::{Event, ParticipationStatus};
 use google_calendar::types::SendUpdates;
 
 use crate::app_config::AppConfigStore;
-use crate::commands::from_google_with_calendar_tz;
 use crate::commands::invite::patch_invite_personal_fields;
+use crate::commands::{from_google_with_calendar_tz, skip_patch_for_cancelled};
 use crate::constants::PROVIDER_NAME;
 use crate::event_id::google_api_id;
 use crate::google_api::GoogleApi;
@@ -90,18 +90,15 @@ pub(crate) async fn patch_event_without_attendees(
     event: &Event,
     send_updates: &SendUpdates,
 ) -> Result<google_calendar::types::Event> {
-    // Read first to guard against reviving a deleted (`status: "cancelled"`)
-    // event and to preserve existing email vs popup reminder methods.
+    // Read first to guard against reviving a deleted event and to preserve
+    // existing email vs popup reminder methods.
     let remote = api
         .get_event(calendar_id, event_id)
         .await
         .context("failed to fetch event before updating")?;
 
-    if remote.status == "cancelled" {
-        if event.status == Status::Cancelled {
-            return Ok(remote);
-        }
-        bail!("cannot update event {event_id}: event was deleted on Google Calendar");
+    if skip_patch_for_cancelled(&remote, event, true)? {
+        return Ok(remote);
     }
 
     let body = to_google_patch_body(event, remote.reminders.as_ref())?;
@@ -122,13 +119,10 @@ mod tests {
     use crate::constants::{
         GOOGLE_COLOR_ID_PROPERTY, GOOGLE_DEFAULT_REMINDERS_PROPERTY, GOOGLE_EVENT_TYPE_PROPERTY,
     };
+    use crate::test_server::{self, ok};
     use caldir_core::{Attendee, EventTime, Recurrence, Reminder, XProperty};
     use chrono::{NaiveDate, TimeZone, Utc};
     use serde_json::{Value, json};
-    use std::sync::Arc;
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::TcpListener;
-    use tokio::sync::Mutex;
 
     fn patch_body_without_attendees(event: &Event) -> Result<Value> {
         to_google_patch_body(event, None)
@@ -263,71 +257,13 @@ mod tests {
         }
     }
 
-    async fn spawn_patch_server(get_body: String) -> (String, Arc<Mutex<Vec<(String, Value)>>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let requests_clone = Arc::clone(&requests);
-
-        tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let mut reader = BufReader::new(stream);
-                let mut req_line = String::new();
-                if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
-                    continue;
-                }
-                let mut content_length = 0usize;
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).await.unwrap();
-                    if line == "\r\n" || line.is_empty() {
-                        break;
-                    }
-                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                        content_length = v.trim().parse().unwrap_or(0);
-                    }
-                }
-                let mut body = vec![0u8; content_length];
-                if content_length > 0 {
-                    reader.read_exact(&mut body).await.unwrap();
-                }
-                let json_body = if body.is_empty() {
-                    Value::Null
-                } else {
-                    serde_json::from_slice(&body).unwrap()
-                };
-                let is_get = req_line.starts_with("GET ");
-                requests_clone
-                    .lock()
-                    .await
-                    .push((req_line.trim().to_string(), json_body));
-
-                let resp_body = if is_get { get_body.as_str() } else { "{}" };
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
-                    resp_body.len()
-                );
-                let mut stream = reader.into_inner();
-                let _ = stream.write_all(resp.as_bytes()).await;
-                let _ = stream.shutdown().await;
-            }
-        });
-
-        (format!("http://{addr}/calendar/v3"), requests)
-    }
-
     #[tokio::test]
     async fn refuses_to_revive_cancelled_remote_event() {
         let cancelled = json!({
             "id": "ev1",
             "status": "cancelled",
-        })
-        .to_string();
-        let (base_url, requests) = spawn_patch_server(cancelled).await;
-        let api = GoogleApi::with_base_url(&base_url, "tok").unwrap();
+        });
+        let (api, requests) = test_server::spawn(vec![ok(cancelled), ok(json!({}))]).await;
         let event = Event::new(
             "Standup",
             EventTime::Date(NaiveDate::from_ymd_opt(2026, 7, 10).unwrap()),
@@ -346,7 +282,7 @@ mod tests {
         assert!(err.to_string().contains("deleted"), "{err}");
         let seen = requests.lock().await;
         assert_eq!(seen.len(), 1);
-        assert!(seen[0].0.starts_with(
+        assert!(seen[0].line.starts_with(
             "GET /calendar/v3/calendars/en.usa%23holiday@group.v.calendar.google.com/events/ev1 "
         ));
     }
@@ -360,10 +296,8 @@ mod tests {
                 "useDefault": false,
                 "overrides": [{"method": "email", "minutes": 30}]
             }
-        })
-        .to_string();
-        let (base_url, requests) = spawn_patch_server(remote).await;
-        let api = GoogleApi::with_base_url(&base_url, "tok").unwrap();
+        });
+        let (api, requests) = test_server::spawn(vec![ok(remote), ok(json!({}))]).await;
         let mut event = Event::new(
             "Standup",
             EventTime::Date(NaiveDate::from_ymd_opt(2026, 7, 10).unwrap()),
@@ -383,14 +317,14 @@ mod tests {
         let seen = requests.lock().await;
         assert_eq!(seen.len(), 2);
         assert!(
-            seen[1].0.starts_with(
+            seen[1].line.starts_with(
                 "PATCH /calendar/v3/calendars/en.usa%23holiday@group.v.calendar.google.com/events/ev1?"
             ),
             "{}",
-            seen[1].0
+            seen[1].line
         );
         assert_eq!(
-            seen[1].1["reminders"],
+            seen[1].body["reminders"],
             json!({
                 "useDefault": false,
                 "overrides": [
@@ -399,6 +333,54 @@ mod tests {
                 ]
             })
         );
-        assert!(seen[1].1.get("guestsCanInviteOthers").is_none());
+        assert!(seen[1].body.get("guestsCanInviteOthers").is_none());
+    }
+
+    #[tokio::test]
+    async fn restores_cancelled_occurrence_when_local_is_confirmed() {
+        let cancelled = json!({
+            "id": "series_20260710",
+            "status": "cancelled",
+            "recurringEventId": "series",
+        });
+        let (api, requests) = test_server::spawn(vec![ok(cancelled), ok(json!({}))]).await;
+        let event = Event::new(
+            "Standup",
+            EventTime::Date(NaiveDate::from_ymd_opt(2026, 7, 10).unwrap()),
+        );
+
+        patch_event_without_attendees(
+            &api,
+            "primary",
+            "series_20260710",
+            &event,
+            &SendUpdates::None,
+        )
+        .await
+        .unwrap();
+
+        let seen = requests.lock().await;
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].line.starts_with("PATCH "));
+        assert_eq!(seen[1].body["status"], "confirmed");
+    }
+
+    #[tokio::test]
+    async fn skips_patch_when_cancelled_on_both_sides() {
+        let cancelled = json!({"id": "ev1", "status": "cancelled"});
+        let (api, requests) = test_server::spawn(vec![ok(cancelled), ok(json!({}))]).await;
+        let mut event = Event::new(
+            "Standup",
+            EventTime::Date(NaiveDate::from_ymd_opt(2026, 7, 10).unwrap()),
+        );
+        event.status = caldir_core::Status::Cancelled;
+
+        let returned =
+            patch_event_without_attendees(&api, "primary", "ev1", &event, &SendUpdates::None)
+                .await
+                .unwrap();
+
+        assert_eq!(returned.status, "cancelled");
+        assert_eq!(requests.lock().await.len(), 1);
     }
 }

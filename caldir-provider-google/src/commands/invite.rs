@@ -1,8 +1,9 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use caldir_core::Event;
 use google_calendar::types::Reminders;
 use serde_json::{Value, json};
 
+use crate::commands::skip_patch_for_cancelled;
 use crate::google_api::GoogleApi;
 use crate::google_event::to_google::{
     participation_status_to_google, uses_default_reminders, validate_reminder_offsets,
@@ -17,14 +18,14 @@ pub(crate) async fn patch_invite_personal_fields(
     account_email: &str,
 ) -> Result<google_calendar::types::Event> {
     // Read the exact instance being patched, preserving Google's reminder methods
-    // and refusing to revive a deleted event.
+    // and refusing to revive a deleted event. Attendees can't un-cancel occurrences.
     let remote = api
         .get_event(calendar_id, event_id)
         .await
         .context("failed to fetch invitation before updating personal fields")?;
 
-    if remote.status == "cancelled" {
-        bail!("cannot update invitation {event_id}: event was deleted on Google Calendar");
+    if skip_patch_for_cancelled(&remote, event, false)? {
+        return Ok(remote);
     }
 
     let body = invite_patch_body(event, account_email, remote.reminders.as_ref())?;

@@ -6,8 +6,8 @@ pub mod list_calendars;
 pub mod list_events;
 pub mod update_event;
 
-use anyhow::Result;
-use caldir_core::Event;
+use anyhow::{Result, bail};
+use caldir_core::{Event, Status};
 
 use crate::google_api::GoogleApi;
 use crate::google_event::{FromGoogle, needs_calendar_zone};
@@ -25,4 +25,28 @@ pub(crate) async fn from_google_with_calendar_tz(
         None
     };
     Event::from_google_with_tz(google_event, calendar_tz.as_deref())
+}
+
+/// Decide whether a PATCH may go ahead when Google reports the event cancelled.
+/// `Ok(true)` means skip the PATCH: both sides already agree it is cancelled.
+/// With `allow_restore`, a cancelled occurrence of a series may be un-cancelled;
+/// a whole deleted event is never revived.
+pub(crate) fn skip_patch_for_cancelled(
+    remote: &google_calendar::types::Event,
+    local: &Event,
+    allow_restore: bool,
+) -> Result<bool> {
+    if remote.status != "cancelled" {
+        return Ok(false);
+    }
+    if local.status == Status::Cancelled {
+        return Ok(true);
+    }
+    if allow_restore && !remote.recurring_event_id.is_empty() {
+        return Ok(false);
+    }
+    bail!(
+        "cannot update event {}: it was deleted on Google Calendar",
+        remote.id
+    )
 }
