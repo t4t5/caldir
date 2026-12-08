@@ -1,7 +1,7 @@
 //! Convert caldir Event to a Microsoft Graph event.
 
 use caldir_core::{Availability, Event, EventTime, ParticipationStatus, Visibility, tz_normalize};
-use chrono::{Datelike, Duration, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use chrono::{Datelike, Duration, NaiveDateTime, NaiveTime, TimeZone, Utc, Weekday};
 
 use crate::constants::HTML_DESC_PROPERTY;
 use crate::graph_api::types::{
@@ -13,8 +13,8 @@ use crate::outlook_event::from_outlook::html_to_plaintext;
 pub fn to_outlook(event: &Event) -> GraphEvent {
     let body = build_body(event);
 
-    let location = event.location.as_ref().map(|loc| GraphLocation {
-        display_name: loc.clone(),
+    let location = Some(GraphLocation {
+        display_name: event.location.clone().unwrap_or_default(),
     });
 
     let show_as = match event.availability {
@@ -32,7 +32,11 @@ pub fn to_outlook(event: &Event) -> GraphEvent {
         Some(Visibility::Confidential) => "confidential".to_string(),
     };
 
-    let (reminder_minutes, is_reminder_on) = match event.reminders.first() {
+    let (reminder_minutes, is_reminder_on) = match event
+        .reminders
+        .iter()
+        .max_by_key(|r| r.minutes_before_start)
+    {
         Some(r) => (r.minutes_before_start, true),
         None => (0, false),
     };
@@ -64,7 +68,7 @@ pub fn to_outlook(event: &Event) -> GraphEvent {
     GraphEvent {
         id: String::new(),
         i_cal_uid: String::new(),
-        subject: event.summary.clone(),
+        subject: Some(event.summary.clone().unwrap_or_default()),
         body,
         start: Some(event_time_to_graph(&event.start)),
         end: event.end.as_ref().map(event_time_to_graph),
@@ -85,6 +89,7 @@ pub fn to_outlook(event: &Event) -> GraphEvent {
         original_start: None,
         response_status: None,
         event_type: String::new(),
+        series_master_id: None,
         cancelled_occurrences: Vec::new(),
     }
 }
@@ -109,7 +114,10 @@ fn build_body(event: &Event) -> Option<GraphBody> {
             content: desc.to_string(),
             content_type: "text".to_string(),
         }),
-        (_, None) => None,
+        (_, None) => Some(GraphBody {
+            content: String::new(),
+            content_type: "text".to_string(),
+        }),
     }
 }
 
@@ -153,8 +161,10 @@ fn rrule_to_outlook(rrule: &str, start: &EventTime) -> Option<PatternedRecurrenc
     let mut freq = "";
     let mut interval = 1i32;
     let mut byday: Vec<&str> = Vec::new();
-    let mut bymonthday = 0i32;
+    let mut bymonthday: Vec<i32> = Vec::new();
     let mut bymonth = 0i32;
+    let mut bysetpos: Option<&str> = None;
+    let mut wkst: Option<&str> = None;
     let mut until = String::new();
     let mut count = 0i32;
 
@@ -164,8 +174,15 @@ fn rrule_to_outlook(rrule: &str, start: &EventTime) -> Option<PatternedRecurrenc
             "FREQ" => freq = value,
             "INTERVAL" => interval = value.parse().unwrap_or(1),
             "BYDAY" => byday = value.split(',').collect(),
-            "BYMONTHDAY" => bymonthday = value.parse().unwrap_or(0),
+            "BYMONTHDAY" => {
+                bymonthday = value
+                    .split(',')
+                    .filter_map(|v| v.trim().parse::<i32>().ok())
+                    .collect();
+            }
             "BYMONTH" => bymonth = value.parse().unwrap_or(0),
+            "BYSETPOS" => bysetpos = Some(value.trim()),
+            "WKST" => wkst = Some(value.trim()),
             "UNTIL" => until = value.to_string(),
             "COUNT" => count = value.parse().unwrap_or(0),
             _ => {}
@@ -175,7 +192,7 @@ fn rrule_to_outlook(rrule: &str, start: &EventTime) -> Option<PatternedRecurrenc
     let pattern = match freq {
         "DAILY" => RecurrencePattern::Daily { interval },
         "WEEKLY" => {
-            let days_of_week: Vec<String> = byday
+            let mut days_of_week: Vec<String> = byday
                 .iter()
                 .filter_map(|d| {
                     rrule_day_to_outlook(
@@ -184,14 +201,21 @@ fn rrule_to_outlook(rrule: &str, start: &EventTime) -> Option<PatternedRecurrenc
                 })
                 .map(String::from)
                 .collect();
+            if days_of_week.is_empty() {
+                days_of_week.push(extract_weekday(start).to_string());
+            }
+            let first_day_of_week = wkst
+                .and_then(rrule_day_to_outlook)
+                .unwrap_or("monday")
+                .to_string();
             RecurrencePattern::Weekly {
                 interval,
                 days_of_week,
-                first_day_of_week: "sunday".to_string(),
+                first_day_of_week,
             }
         }
         "MONTHLY" if !byday.is_empty() => {
-            let (index, days_of_week) = parse_relative_byday(&byday);
+            let (index, days_of_week) = parse_relative_byday(&byday, bysetpos);
             RecurrencePattern::RelativeMonthly {
                 interval,
                 days_of_week,
@@ -200,14 +224,10 @@ fn rrule_to_outlook(rrule: &str, start: &EventTime) -> Option<PatternedRecurrenc
         }
         "MONTHLY" => RecurrencePattern::AbsoluteMonthly {
             interval,
-            day_of_month: if bymonthday > 0 {
-                bymonthday
-            } else {
-                extract_day_of_month(start)
-            },
+            day_of_month: resolve_day_of_month(&bymonthday, bysetpos, start),
         },
         "YEARLY" if !byday.is_empty() => {
-            let (index, days_of_week) = parse_relative_byday(&byday);
+            let (index, days_of_week) = parse_relative_byday(&byday, bysetpos);
             RecurrencePattern::RelativeYearly {
                 interval,
                 days_of_week,
@@ -221,11 +241,7 @@ fn rrule_to_outlook(rrule: &str, start: &EventTime) -> Option<PatternedRecurrenc
         }
         "YEARLY" => RecurrencePattern::AbsoluteYearly {
             interval,
-            day_of_month: if bymonthday > 0 {
-                bymonthday
-            } else {
-                extract_day_of_month(start)
-            },
+            day_of_month: resolve_day_of_month(&bymonthday, bysetpos, start),
             month: if bymonth > 0 {
                 bymonth
             } else {
@@ -241,20 +257,26 @@ fn rrule_to_outlook(rrule: &str, start: &EventTime) -> Option<PatternedRecurrenc
         EventTime::DateTimeFloating(dt) => dt.format("%Y-%m-%d").to_string(),
         EventTime::DateTimeZoned { datetime, .. } => datetime.format("%Y-%m-%d").to_string(),
     };
+    let recurrence_time_zone = Some(event_time_to_graph(start).time_zone);
 
     let range = if !until.is_empty() {
         let end_date = until_to_end_date(&until, start)?;
         RecurrenceRange::EndDate {
             start_date,
             end_date,
+            recurrence_time_zone,
         }
     } else if count > 0 {
         RecurrenceRange::Numbered {
             start_date,
             number_of_occurrences: count,
+            recurrence_time_zone,
         }
     } else {
-        RecurrenceRange::NoEnd { start_date }
+        RecurrenceRange::NoEnd {
+            start_date,
+            recurrence_time_zone,
+        }
     };
 
     Some(PatternedRecurrence { pattern, range })
@@ -324,9 +346,10 @@ fn start_time_of_day(start: &EventTime) -> NaiveTime {
     }
 }
 
-/// Parse BYDAY values that may have numeric prefixes (e.g., "2MO", "-1FR").
-fn parse_relative_byday(byday: &[&str]) -> (&'static str, Vec<String>) {
-    let mut index = "first";
+/// Parse BYDAY values with numeric prefixes (e.g. `2MO`, `-1FR`) or plain
+/// weekdays combined with `BYSETPOS` (e.g. `BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1`).
+fn parse_relative_byday(byday: &[&str], bysetpos: Option<&str>) -> (&'static str, Vec<String>) {
+    let mut index = bysetpos.map(number_to_outlook_index).unwrap_or("first");
     let mut days = Vec::new();
 
     for entry in byday {
@@ -341,6 +364,41 @@ fn parse_relative_byday(byday: &[&str]) -> (&'static str, Vec<String>) {
     }
 
     (index, days)
+}
+
+fn resolve_day_of_month(bymonthday: &[i32], bysetpos: Option<&str>, start: &EventTime) -> i32 {
+    if bymonthday.len() > 1
+        && bysetpos == Some("-1")
+        && let Some(&last) = bymonthday.last()
+        && last > 28
+        && last <= 31
+        && bymonthday.iter().copied().eq(28..=last)
+    {
+        return last;
+    }
+    bymonthday
+        .first()
+        .copied()
+        .filter(|&d| d > 0)
+        .unwrap_or_else(|| extract_day_of_month(start))
+}
+
+fn extract_weekday(time: &EventTime) -> &'static str {
+    let wd = match time {
+        EventTime::Date(d) => d.weekday(),
+        EventTime::DateTimeUtc(dt) => dt.weekday(),
+        EventTime::DateTimeFloating(dt) => dt.date().weekday(),
+        EventTime::DateTimeZoned { datetime, .. } => datetime.date().weekday(),
+    };
+    match wd {
+        Weekday::Sun => "sunday",
+        Weekday::Mon => "monday",
+        Weekday::Tue => "tuesday",
+        Weekday::Wed => "wednesday",
+        Weekday::Thu => "thursday",
+        Weekday::Fri => "friday",
+        Weekday::Sat => "saturday",
+    }
 }
 
 fn split_byday_prefix(s: &str) -> (&str, &str) {
@@ -492,8 +550,10 @@ mod tests {
                 .and_utc(),
         );
         let mut e = make_event(start, Some(end));
-        // No description, no html → no body
-        assert!(build_body(&e).is_none());
+        // No description, no html → empty text body so PATCH clears Outlook's body
+        let empty_body = build_body(&e).expect("empty text body clears remote description");
+        assert_eq!(empty_body.content_type, "text");
+        assert!(empty_body.content.is_empty());
         // Empty-stripping HTML + no description → still send the empty html
         e.x_properties = vec![XProperty::new(
             HTML_DESC_PROPERTY,
@@ -616,7 +676,7 @@ mod tests {
         ));
         assert!(matches!(
             rec.range,
-            RecurrenceRange::EndDate { ref start_date, ref end_date }
+            RecurrenceRange::EndDate { ref start_date, ref end_date, .. }
                 if start_date == "2026-05-01" && end_date == "2026-08-01"
         ));
 
@@ -644,10 +704,165 @@ mod tests {
                 ..
             } => {
                 assert_eq!(days_of_week, &vec!["monday", "wednesday"]);
+                assert_eq!(first_day_of_week, "monday");
+            }
+            other => panic!("expected Weekly variant, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn weekly_without_byday_defaults_to_start_weekday_and_honors_wkst() {
+        // 2026-05-04 is a Monday.
+        let rec =
+            rrule_to_outlook("FREQ=WEEKLY;INTERVAL=2;WKST=SU", &start_on(2026, 5, 4)).unwrap();
+        match rec.pattern {
+            RecurrencePattern::Weekly {
+                interval,
+                ref days_of_week,
+                ref first_day_of_week,
+            } => {
+                assert_eq!(interval, 2);
+                assert_eq!(days_of_week, &vec!["monday"]);
                 assert_eq!(first_day_of_week, "sunday");
             }
             other => panic!("expected Weekly variant, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn relative_monthly_with_bysetpos_maps_multi_day_last_weekday() {
+        let rec = rrule_to_outlook(
+            "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1",
+            &start_on(2026, 5, 29),
+        )
+        .unwrap();
+        match rec.pattern {
+            RecurrencePattern::RelativeMonthly {
+                ref days_of_week,
+                ref index,
+                ..
+            } => {
+                assert_eq!(
+                    days_of_week,
+                    &vec!["monday", "tuesday", "wednesday", "thursday", "friday"]
+                );
+                assert_eq!(index, "last");
+            }
+            other => panic!("expected RelativeMonthly variant, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn clamped_bymonthday_with_bysetpos_maps_to_day_of_month() {
+        let rec = rrule_to_outlook(
+            "FREQ=MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=-1",
+            &start_on(2026, 5, 31),
+        )
+        .unwrap();
+        match rec.pattern {
+            RecurrencePattern::AbsoluteMonthly { day_of_month, .. } => {
+                assert_eq!(day_of_month, 31);
+            }
+            other => panic!("expected AbsoluteMonthly variant, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn recurrence_range_sets_windows_recurrence_time_zone() {
+        let zoned = EventTime::DateTimeZoned {
+            datetime: NaiveDate::from_ymd_opt(2026, 5, 1)
+                .unwrap()
+                .and_hms_opt(10, 0, 0)
+                .unwrap(),
+            tzid: "America/New_York".to_string(),
+        };
+        let rec = rrule_to_outlook("FREQ=DAILY", &zoned).unwrap();
+        match rec.range {
+            RecurrenceRange::NoEnd {
+                recurrence_time_zone,
+                ..
+            } => assert_eq!(
+                recurrence_time_zone.as_deref(),
+                Some("Eastern Standard Time")
+            ),
+            other => panic!("expected NoEnd, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn patch_payload_explicitly_clears_fields_and_reminders() {
+        let mut event = make_event(start_on(2026, 5, 1), Some(start_on(2026, 5, 1)));
+        event.summary = None;
+        event.description = None;
+        event.location = None;
+        event.attendees.clear();
+        event.reminders.clear();
+
+        let json = serde_json::to_value(to_outlook(&event)).unwrap();
+        assert_eq!(json.get("subject").and_then(|v| v.as_str()), Some(""));
+        assert_eq!(
+            json.pointer("/body/content").and_then(|v| v.as_str()),
+            Some("")
+        );
+        assert_eq!(
+            json.pointer("/location/displayName")
+                .and_then(|v| v.as_str()),
+            Some("")
+        );
+        assert_eq!(
+            json.get("attendees")
+                .and_then(|v| v.as_array())
+                .map(Vec::len),
+            Some(0)
+        );
+        assert_eq!(
+            json.get("isReminderOn").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        assert_eq!(
+            json.get("reminderMinutesBeforeStart")
+                .and_then(|v| v.as_i64()),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn zero_minute_and_multiple_reminders_serialize_properly() {
+        use caldir_core::Reminder;
+
+        let mut event = make_event(start_on(2026, 5, 1), Some(start_on(2026, 5, 1)));
+        event.reminders = vec![Reminder {
+            minutes_before_start: 0,
+        }];
+        let json = serde_json::to_value(to_outlook(&event)).unwrap();
+        assert_eq!(
+            json.get("isReminderOn").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(
+            json.get("reminderMinutesBeforeStart")
+                .and_then(|v| v.as_i64()),
+            Some(0)
+        );
+
+        // Multiple reminders pick the earliest (largest minutes_before_start).
+        event.reminders = vec![
+            Reminder {
+                minutes_before_start: 5,
+            },
+            Reminder {
+                minutes_before_start: 30,
+            },
+            Reminder {
+                minutes_before_start: 15,
+            },
+        ];
+        let json = serde_json::to_value(to_outlook(&event)).unwrap();
+        assert_eq!(
+            json.get("reminderMinutesBeforeStart")
+                .and_then(|v| v.as_i64()),
+            Some(30)
+        );
     }
 
     #[test]

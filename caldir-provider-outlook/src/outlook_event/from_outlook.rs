@@ -6,7 +6,7 @@ use caldir_core::{
     Attendee, Availability, Event, EventTime, EventUid, Organizer, ParticipationStatus, Recurrence,
     RecurrenceId, Reminder, Status, Visibility, XProperty, tz_normalize,
 };
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 
 use crate::constants::{
     HTML_DESC_PROPERTY, OUTLOOK_CONFERENCE_PROPERTY, OUTLOOK_EVENT_ID_PROPERTY,
@@ -22,12 +22,12 @@ pub fn from_outlook(event: GraphEvent, account_email: &str) -> Result<Event> {
         event.is_all_day,
         "start",
     )?;
-    let end = parse_event_time(
-        event.end.as_ref(),
-        event.original_end_time_zone.as_deref(),
-        event.is_all_day,
-        "end",
-    )?;
+    let end_original_tz = event
+        .original_end_time_zone
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or(event.original_start_time_zone.as_deref());
+    let end = parse_event_time(event.end.as_ref(), end_original_tz, event.is_all_day, "end")?;
 
     let status = if event.is_cancelled {
         Status::Cancelled
@@ -52,7 +52,7 @@ pub fn from_outlook(event: GraphEvent, account_email: &str) -> Result<Event> {
     let recurrence = event
         .recurrence
         .as_ref()
-        .map(recurrence_from_outlook)
+        .map(|rec| recurrence_from_outlook(rec, &start))
         .transpose()?
         .map(|mut rec| {
             rec.exdates = event
@@ -68,7 +68,13 @@ pub fn from_outlook(event: GraphEvent, account_email: &str) -> Result<Event> {
     let recurrence_id = event
         .original_start
         .as_deref()
-        .map(|s| parse_original_start(s, event.is_all_day))
+        .map(|s| {
+            parse_original_start(
+                s,
+                event.original_start_time_zone.as_deref(),
+                event.is_all_day,
+            )
+        })
         .transpose()?
         .map(RecurrenceId::from_event_time);
 
@@ -224,9 +230,18 @@ fn cancelled_occurrence_exdate(occurrence_id: &str, start: &EventTime) -> Option
     })
 }
 
-fn parse_original_start(s: &str, is_all_day: bool) -> Result<EventTime> {
+fn parse_original_start(
+    s: &str,
+    original_timezone: Option<&str>,
+    is_all_day: bool,
+) -> Result<EventTime> {
     if is_all_day {
-        let date = NaiveDate::parse_from_str(&s[..s.len().min(10)], "%Y-%m-%d")
+        if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+            let utc = dt.with_timezone(&Utc).naive_utc();
+            let tz = original_timezone.and_then(resolve_non_utc_tz);
+            return Ok(EventTime::Date(all_day_date(utc, tz)));
+        }
+        let date = NaiveDate::parse_from_str(s, "%Y-%m-%d")
             .map_err(|e| anyhow::anyhow!("Failed to parse all-day originalStart '{}': {}", s, e))?;
         return Ok(EventTime::Date(date));
     }
@@ -234,6 +249,30 @@ fn parse_original_start(s: &str, is_all_day: bool) -> Result<EventTime> {
         .map_err(|e| anyhow::anyhow!("Failed to parse originalStart '{}': {}", s, e))?
         .with_timezone(&Utc);
     Ok(EventTime::DateTimeUtc(dt))
+}
+
+/// Date of an all-day boundary Graph returned in UTC. Shifted values (e.g.
+/// `22:00Z` for a UTC+2 midnight) convert back to `original_tz`; an unshifted
+/// UTC midnight is taken as-is.
+pub(crate) fn all_day_date(utc: NaiveDateTime, original_tz: Option<Tz>) -> NaiveDate {
+    match original_tz {
+        Some(tz) if utc.time() != NaiveTime::MIN => {
+            Utc.from_utc_datetime(&utc).with_timezone(&tz).date_naive()
+        }
+        _ => utc.date(),
+    }
+}
+
+/// Resolve a Graph timezone name to a non-UTC `Tz` if possible.
+pub(crate) fn resolve_non_utc_tz(zone: &str) -> Option<Tz> {
+    if is_utc_zone(zone) {
+        return None;
+    }
+    tz_normalize::normalize(zone.to_string()).parse::<Tz>().ok()
+}
+
+pub(crate) fn is_utc_zone(zone: &str) -> bool {
+    zone.is_empty() || zone == "UTC" || zone == "tzone://Microsoft/Utc"
 }
 
 fn parse_event_time(
@@ -257,30 +296,30 @@ fn parse_datetime_timezone(
     original_timezone: Option<&str>,
     is_all_day: bool,
 ) -> Result<EventTime> {
-    if is_all_day {
-        // All-day: parse just the date portion
-        let date_str = &datetime_str[..10]; // "2025-03-20"
-        let date = NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
-            .or_else(|_| NaiveDate::parse_from_str(datetime_str, "%Y-%m-%dT%H:%M:%S%.f"))
-            .map_err(|e| {
+    let dt = match parse_graph_datetime(datetime_str) {
+        Ok(dt) => dt,
+        Err(_) if is_all_day => {
+            let date = NaiveDate::parse_from_str(datetime_str, "%Y-%m-%d").map_err(|e| {
                 anyhow::anyhow!("Failed to parse all-day date '{}': {}", datetime_str, e)
             })?;
-        return Ok(EventTime::Date(date));
+            return Ok(EventTime::Date(date));
+        }
+        Err(e) => return Err(e),
+    };
+
+    if is_all_day {
+        if is_utc_zone(timezone) {
+            let tz = original_timezone.and_then(resolve_non_utc_tz);
+            return Ok(EventTime::Date(all_day_date(dt, tz)));
+        }
+        return Ok(EventTime::Date(dt.date()));
     }
 
-    // Graph sends datetime strings like "2025-03-20T15:00:00.0000000"
-    let dt = parse_graph_datetime(datetime_str)?;
-
-    if timezone == "UTC" || timezone == "tzone://Microsoft/Utc" {
-        // Graph defaults `start.timeZone` to UTC on read, but `originalStartTimeZone`
-        // preserves what the event was created in. Recover that zone so a
-        // round-trip (push 12:00 Europe/London → fetch → status) doesn't show
-        // a phantom "11:00 → 12:00" change. Fall back to UTC if the original
-        // is itself UTC, missing, or a Windows name we can't map to IANA.
+    if is_utc_zone(timezone) {
+        // Graph defaults `start.timeZone` to UTC on read, so recover the
+        // creation zone from `originalStartTimeZone`.
         if let Some(original) = original_timezone
-            && !original.is_empty()
-            && original != "UTC"
-            && original != "tzone://Microsoft/Utc"
+            && !is_utc_zone(original)
         {
             let tzid = tz_normalize::normalize(original.to_string());
             if let Ok(tz) = tzid.parse::<Tz>() {
@@ -301,7 +340,7 @@ fn parse_datetime_timezone(
 }
 
 /// Parse Graph datetime strings like "2025-03-20T15:00:00.0000000"
-fn parse_graph_datetime(s: &str) -> Result<NaiveDateTime> {
+pub(crate) fn parse_graph_datetime(s: &str) -> Result<NaiveDateTime> {
     // Try various formats Graph API might return
     NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f")
         .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
@@ -310,7 +349,7 @@ fn parse_graph_datetime(s: &str) -> Result<NaiveDateTime> {
 
 fn outlook_to_participation_status(status: &str) -> Option<ParticipationStatus> {
     match status {
-        "accepted" => Some(ParticipationStatus::Accepted),
+        "accepted" | "organizer" => Some(ParticipationStatus::Accepted),
         "declined" => Some(ParticipationStatus::Declined),
         "tentativelyAccepted" => Some(ParticipationStatus::Tentative),
         "none" | "notResponded" => Some(ParticipationStatus::NeedsAction),
@@ -319,7 +358,7 @@ fn outlook_to_participation_status(status: &str) -> Option<ParticipationStatus> 
 }
 
 /// Convert Graph PatternedRecurrence to an RRULE string.
-fn recurrence_from_outlook(rec: &PatternedRecurrence) -> Result<Recurrence> {
+fn recurrence_from_outlook(rec: &PatternedRecurrence, start: &EventTime) -> Result<Recurrence> {
     let mut parts = Vec::new();
 
     let freq = match &rec.pattern {
@@ -347,13 +386,22 @@ fn recurrence_from_outlook(rec: &PatternedRecurrence) -> Result<Recurrence> {
     }
 
     match &rec.pattern {
-        RecurrencePattern::Weekly { days_of_week, .. } => {
+        RecurrencePattern::Weekly {
+            days_of_week,
+            first_day_of_week,
+            ..
+        } => {
             let days: Vec<&str> = days_of_week
                 .iter()
                 .filter_map(|d| outlook_day_to_rrule(d))
                 .collect();
             if !days.is_empty() {
                 parts.push(format!("BYDAY={}", days.join(",")));
+            }
+            if interval > 1
+                && let Some(wkst) = outlook_day_to_rrule(first_day_of_week)
+            {
+                parts.push(format!("WKST={wkst}"));
             }
         }
         RecurrencePattern::RelativeMonthly {
@@ -370,11 +418,13 @@ fn recurrence_from_outlook(rec: &PatternedRecurrence) -> Result<Recurrence> {
                 .iter()
                 .filter_map(|d| outlook_day_to_rrule(d))
                 .collect();
-            if !days.is_empty() {
+            if days.len() == 1 {
                 let index_num = outlook_index_to_number(index);
-                let prefixed: Vec<String> =
-                    days.iter().map(|d| format!("{index_num}{d}")).collect();
-                parts.push(format!("BYDAY={}", prefixed.join(",")));
+                parts.push(format!("BYDAY={index_num}{}", days[0]));
+            } else if days.len() > 1 {
+                let index_num = outlook_index_to_number(index);
+                parts.push(format!("BYDAY={}", days.join(",")));
+                parts.push(format!("BYSETPOS={index_num}"));
             }
         }
         _ => {}
@@ -384,7 +434,16 @@ fn recurrence_from_outlook(rec: &PatternedRecurrence) -> Result<Recurrence> {
     | RecurrencePattern::AbsoluteYearly { day_of_month, .. } = &rec.pattern
         && *day_of_month > 0
     {
-        parts.push(format!("BYMONTHDAY={day_of_month}"));
+        if *day_of_month > 28 {
+            // Outlook clamps day 29-31 to the month's last day instead of skipping short months.
+            let days: Vec<String> = (28..=(*day_of_month).min(31))
+                .map(|d| d.to_string())
+                .collect();
+            parts.push(format!("BYMONTHDAY={}", days.join(",")));
+            parts.push("BYSETPOS=-1".to_string());
+        } else {
+            parts.push(format!("BYMONTHDAY={day_of_month}"));
+        }
     }
 
     if let RecurrencePattern::AbsoluteYearly { month, .. }
@@ -396,9 +455,9 @@ fn recurrence_from_outlook(rec: &PatternedRecurrence) -> Result<Recurrence> {
 
     match &rec.range {
         RecurrenceRange::EndDate { end_date, .. } if !end_date.is_empty() => {
-            // Convert "2025-12-31" to "20251231"
-            let until = end_date.replace('-', "");
-            parts.push(format!("UNTIL={until}"));
+            if let Some(until) = format_until(end_date, start) {
+                parts.push(format!("UNTIL={until}"));
+            }
         }
         RecurrenceRange::Numbered {
             number_of_occurrences,
@@ -414,6 +473,29 @@ fn recurrence_from_outlook(rec: &PatternedRecurrence) -> Result<Recurrence> {
         rrule,
         exdates: Vec::new(),
         rdates: Vec::new(),
+    })
+}
+
+/// Format Graph's day-level `endDate` as an RFC 5545 `UNTIL` matching `start`'s value type.
+fn format_until(end_date: &str, start: &EventTime) -> Option<String> {
+    let date = NaiveDate::parse_from_str(end_date, "%Y-%m-%d").ok()?;
+    Some(match start {
+        EventTime::Date(_) => date.format("%Y%m%d").to_string(),
+        EventTime::DateTimeUtc(dt) => date
+            .and_time(dt.time())
+            .and_utc()
+            .format("%Y%m%dT%H%M%SZ")
+            .to_string(),
+        EventTime::DateTimeFloating(dt) => {
+            date.and_time(dt.time()).format("%Y%m%dT%H%M%S").to_string()
+        }
+        EventTime::DateTimeZoned { datetime, tzid } => {
+            let occ = EventTime::DateTimeZoned {
+                datetime: date.and_time(datetime.time()),
+                tzid: tzid.clone(),
+            };
+            occ.to_utc().format("%Y%m%dT%H%M%SZ").to_string()
+        }
     })
 }
 
@@ -504,6 +586,7 @@ mod tests {
             original_start: None,
             response_status: None,
             event_type: String::new(),
+            series_master_id: None,
             cancelled_occurrences: Vec::new(),
         }
     }
@@ -726,7 +809,166 @@ mod tests {
         let rec = event
             .recurrence
             .expect("series master must carry recurrence");
-        assert_eq!(rec.rrule, "FREQ=DAILY;UNTIL=20260801");
+        assert_eq!(rec.rrule, "FREQ=DAILY;UNTIL=20260801T160000Z");
+    }
+
+    #[test]
+    fn all_day_event_in_utc_plus_zone_keeps_local_date() {
+        // An all-day event on 2026-05-10 created in Europe/Stockholm (UTC+2)
+        // arrives from Graph as 2026-05-09T22:00:00Z with W. Europe Standard Time.
+        let mut event = minimal_graph_event();
+        event.is_all_day = true;
+        event.start = Some(DateTimeTimeZone {
+            date_time: "2026-05-09T22:00:00.0000000".to_string(),
+            time_zone: "UTC".to_string(),
+        });
+        event.end = Some(DateTimeTimeZone {
+            date_time: "2026-05-10T22:00:00.0000000".to_string(),
+            time_zone: "UTC".to_string(),
+        });
+        event.original_start_time_zone = Some("W. Europe Standard Time".to_string());
+        event.original_end_time_zone = None;
+
+        let result = from_outlook(event, "me@example.com").unwrap();
+        assert_eq!(
+            result.start,
+            EventTime::Date(NaiveDate::from_ymd_opt(2026, 5, 10).unwrap())
+        );
+        assert_eq!(
+            result.end,
+            Some(EventTime::Date(
+                NaiveDate::from_ymd_opt(2026, 5, 11).unwrap()
+            ))
+        );
+    }
+
+    #[test]
+    fn all_day_exception_original_start_uses_original_timezone() {
+        let mut event = minimal_graph_event();
+        event.is_all_day = true;
+        event.start = Some(DateTimeTimeZone {
+            date_time: "2026-05-10T22:00:00.0000000".to_string(),
+            time_zone: "UTC".to_string(),
+        });
+        event.end = Some(DateTimeTimeZone {
+            date_time: "2026-05-11T22:00:00.0000000".to_string(),
+            time_zone: "UTC".to_string(),
+        });
+        event.original_start = Some("2026-05-09T22:00:00Z".to_string());
+        event.original_start_time_zone = Some("W. Europe Standard Time".to_string());
+
+        let result = from_outlook(event, "me@example.com").unwrap();
+        assert_eq!(
+            result.recurrence_id.unwrap().as_event_time(),
+            &EventTime::Date(NaiveDate::from_ymd_opt(2026, 5, 10).unwrap())
+        );
+    }
+
+    #[test]
+    fn all_day_event_at_utc_midnight_keeps_date_in_utc_minus_zone() {
+        // Unshifted all-day value: converting 00:00Z to Pacific would land on the previous day.
+        let mut event = minimal_graph_event();
+        event.is_all_day = true;
+        event.start = Some(DateTimeTimeZone {
+            date_time: "2026-05-10T00:00:00.0000000".to_string(),
+            time_zone: "UTC".to_string(),
+        });
+        event.end = Some(DateTimeTimeZone {
+            date_time: "2026-05-11T00:00:00.0000000".to_string(),
+            time_zone: "UTC".to_string(),
+        });
+        event.original_start = Some("2026-05-10T00:00:00Z".to_string());
+        event.original_start_time_zone = Some("Pacific Standard Time".to_string());
+
+        let result = from_outlook(event, "me@example.com").unwrap();
+        let may_10 = EventTime::Date(NaiveDate::from_ymd_opt(2026, 5, 10).unwrap());
+        assert_eq!(result.start, may_10);
+        assert_eq!(
+            result.end,
+            Some(EventTime::Date(
+                NaiveDate::from_ymd_opt(2026, 5, 11).unwrap()
+            ))
+        );
+        assert_eq!(result.recurrence_id.unwrap().as_event_time(), &may_10);
+    }
+
+    #[test]
+    fn relative_monthly_multi_day_emits_bysetpos() {
+        let mut event = minimal_graph_event();
+        event.recurrence = Some(PatternedRecurrence {
+            pattern: RecurrencePattern::RelativeMonthly {
+                interval: 1,
+                days_of_week: vec![
+                    "monday".into(),
+                    "tuesday".into(),
+                    "wednesday".into(),
+                    "thursday".into(),
+                    "friday".into(),
+                ],
+                index: "last".into(),
+            },
+            range: RecurrenceRange::NoEnd {
+                start_date: "2026-05-29".into(),
+                recurrence_time_zone: None,
+            },
+        });
+
+        let result = from_outlook(event, "me@example.com").unwrap();
+        assert_eq!(
+            result.recurrence.unwrap().rrule,
+            "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1"
+        );
+    }
+
+    #[test]
+    fn absolute_monthly_day_31_emits_clamped_bysetpos() {
+        let mut event = minimal_graph_event();
+        event.recurrence = Some(PatternedRecurrence {
+            pattern: RecurrencePattern::AbsoluteMonthly {
+                interval: 1,
+                day_of_month: 31,
+            },
+            range: RecurrenceRange::NoEnd {
+                start_date: "2026-05-31".into(),
+                recurrence_time_zone: None,
+            },
+        });
+
+        let result = from_outlook(event, "me@example.com").unwrap();
+        assert_eq!(
+            result.recurrence.unwrap().rrule,
+            "FREQ=MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=-1"
+        );
+    }
+
+    #[test]
+    fn weekly_interval_gt_1_emits_wkst() {
+        let mut event = minimal_graph_event();
+        event.recurrence = Some(PatternedRecurrence {
+            pattern: RecurrencePattern::Weekly {
+                interval: 2,
+                days_of_week: vec!["sunday".into(), "monday".into()],
+                first_day_of_week: "sunday".into(),
+            },
+            range: RecurrenceRange::NoEnd {
+                start_date: "2026-05-03".into(),
+                recurrence_time_zone: None,
+            },
+        });
+
+        let result = from_outlook(event, "me@example.com").unwrap();
+        assert_eq!(
+            result.recurrence.unwrap().rrule,
+            "FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,MO;WKST=SU"
+        );
+    }
+
+    #[test]
+    fn organizer_response_maps_to_accepted() {
+        assert_eq!(
+            outlook_to_participation_status("organizer"),
+            Some(ParticipationStatus::Accepted)
+        );
     }
 
     // Graph omits deleted occurrences from `/instances`; only the master's

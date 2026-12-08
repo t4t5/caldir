@@ -10,7 +10,7 @@ use crate::app_config::AppConfigStore;
 use crate::commands::create_event::find_instance_id;
 use crate::commands::list_events::fetch_event;
 use crate::constants::{OUTLOOK_EVENT_ID_PROPERTY, PROVIDER_NAME};
-use crate::graph_api::client::GraphClient;
+use crate::graph_api::client::{GraphClient, encode_path_segment};
 use crate::graph_api::types::GraphEvent;
 use crate::outlook_event::from_outlook::from_outlook;
 use crate::outlook_event::to_outlook::to_outlook;
@@ -49,7 +49,8 @@ pub async fn handle(cmd: UpdateEvent) -> Result<Event> {
     } else {
         // Organizer or own event: full PATCH update
         let body = to_outlook(&cmd.event);
-        let path = format!("/me/events/{}", outlook_event_id);
+        let event_id = encode_path_segment(outlook_event_id)?;
+        let path = format!("/me/events/{event_id}");
         let response = graph.patch(&path, &body).await?;
         if cmd.event.recurrence.is_none() {
             let updated: GraphEvent = response.json().await?;
@@ -96,8 +97,9 @@ async fn cancel_exdated_occurrences(
     for exdate in pending {
         // No live instance means the EXDATE falls outside the series.
         if let Some(instance_id) = find_instance_id(graph, master_id, exdate).await? {
+            let encoded_id = encode_path_segment(&instance_id)?;
             graph
-                .delete(&format!("/me/events/{instance_id}"))
+                .delete_if_exists(&format!("/me/events/{encoded_id}"))
                 .await
                 .context("Failed to delete recurring occurrence")?;
         }
@@ -126,7 +128,8 @@ async fn respond_to_invite(
     };
 
     let body = serde_json::json!({ "sendResponse": true });
-    let path = format!("/me/events/{}/{}", event_id, action);
+    let encoded_id = encode_path_segment(event_id)?;
+    let path = format!("/me/events/{encoded_id}/{action}");
     graph.post(&path, &body).await?;
 
     Ok(status)

@@ -86,12 +86,18 @@ pub enum RecurrenceRange {
     EndDate {
         start_date: String,
         end_date: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recurrence_time_zone: Option<String>,
     },
     NoEnd {
         start_date: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recurrence_time_zone: Option<String>,
     },
     Numbered {
         start_date: String,
         number_of_occurrences: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recurrence_time_zone: Option<String>,
     },
 }

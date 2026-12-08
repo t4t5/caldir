@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use caldir_core::provider::ProviderStorage;
 use caldir_core::rpc::ListCalendars;
 use caldir_core::{CalendarConfig, ProviderSlug, RemoteConfig};
@@ -6,7 +6,7 @@ use caldir_core::{CalendarConfig, ProviderSlug, RemoteConfig};
 use crate::app_config::AppConfigStore;
 use crate::constants::PROVIDER_NAME;
 use crate::graph_api::client::GraphClient;
-use crate::graph_api::types::{GraphCalendar, GraphResponse};
+use crate::graph_api::types::GraphCalendar;
 use crate::remote_config::OutlookRemoteConfig;
 use crate::session::SessionStore;
 
@@ -22,21 +22,16 @@ pub async fn handle(cmd: ListCalendars) -> Result<Vec<CalendarConfig>> {
         .await?;
     let graph = GraphClient::new(session.access_token());
 
-    let response = graph.get("/me/calendars").await?;
-    let calendars: GraphResponse<GraphCalendar> = response
-        .json()
-        .await
-        .context("Failed to parse calendars response")?;
+    let calendars: Vec<GraphCalendar> = graph.get_paged("/me/calendars?$top=100").await?;
 
     let calendar_configs = calendars
-        .value
         .iter()
         .map(|cal| {
             let params =
                 OutlookRemoteConfig::new(account_email, &cal.id).into_remote_config_params();
             let remote_config = RemoteConfig::new(ProviderSlug::from(PROVIDER_NAME), params);
             let read_only = !cal.can_edit;
-            let color = graph_color_to_hex(&cal.color);
+            let color = resolve_calendar_color(&cal.hex_color, &cal.color);
 
             CalendarConfig::new(
                 Some(cal.name.clone()),
@@ -48,6 +43,14 @@ pub async fn handle(cmd: ListCalendars) -> Result<Vec<CalendarConfig>> {
         .collect();
 
     Ok(calendar_configs)
+}
+
+fn resolve_calendar_color(hex_color: &str, color: &str) -> String {
+    let trimmed = hex_color.trim();
+    if trimmed.starts_with('#') && (trimmed.len() == 7 || trimmed.len() == 4) {
+        return trimmed.to_string();
+    }
+    graph_color_to_hex(color)
 }
 
 fn graph_color_to_hex(color: &str) -> String {
@@ -65,4 +68,16 @@ fn graph_color_to_hex(color: &str) -> String {
         _ => "#4285f4",
     }
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefers_hex_color_over_named_color() {
+        assert_eq!(resolve_calendar_color("#12ab34", "lightRed"), "#12ab34");
+        assert_eq!(resolve_calendar_color("", "lightRed"), "#d50000");
+        assert_eq!(resolve_calendar_color("auto", "lightGreen"), "#0b8043");
+    }
 }

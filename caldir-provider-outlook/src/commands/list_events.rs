@@ -9,8 +9,8 @@ use futures::stream::{self, StreamExt, TryStreamExt};
 
 use crate::app_config::AppConfigStore;
 use crate::constants::PROVIDER_NAME;
-use crate::graph_api::client::GraphClient;
-use crate::graph_api::types::{CalendarViewRow, GraphEvent, SeriesMasterIndexRow};
+use crate::graph_api::client::{GraphClient, encode_path_segment};
+use crate::graph_api::types::{GraphEvent, SeriesMasterIndexRow};
 use crate::outlook_event::from_outlook::from_outlook;
 use crate::remote_config::OutlookRemoteConfig;
 use crate::session::SessionStore;
@@ -36,54 +36,42 @@ pub async fn handle(cmd: ListEvents) -> Result<Vec<Event>> {
         discover_window_events(&graph, &config.outlook_calendar_id, &from, &to),
         discover_series_master_ids(&graph, &config.outlook_calendar_id),
     )?;
-    let event_ids = merge_event_ids(&window.event_ids, &indexed_master_ids);
-    let expected_master_ids: HashSet<&str> = indexed_master_ids
-        .iter()
-        .map(String::as_str)
-        .chain(window.master_ids.iter().map(String::as_str))
-        .collect();
+    let master_ids_to_fetch = merge_ids(&window.master_ids, &indexed_master_ids);
 
-    let graph_events: Vec<GraphEvent> = stream::iter(event_ids.into_iter().map(|event_id| {
+    // Fetch only series masters individually (Graph only returns `cancelledOccurrences`
+    // on single-event GETs). Standalone events are already complete from `calendarView`.
+    let master_events: Vec<GraphEvent> = stream::iter(master_ids_to_fetch.into_iter().map(|id| {
         let graph = &graph;
-        async move { fetch_event(graph, &event_id).await }
+        async move { fetch_event(graph, &id).await }
     }))
     .buffered(4)
     .try_collect()
     .await?;
 
     let mut all_events = Vec::new();
-    // Outlook event id and iCalUId, used to rewrite each
-    // exception's iCalUId so masters and their overrides share the same UID
-    // locally (RFC 5545 — Graph mints unique iCalUIds per exception, which
-    // would otherwise break the (uid, recurrence_id) sync key).
+
+    for single in window.singles {
+        if let Ok(event) = from_outlook(single, &config.outlook_account) {
+            all_events.push(event);
+        }
+    }
+
+    // Map Outlook master id -> iCalUId so each exception's synthetic iCalUId
+    // can be rewritten to match its master (RFC 5545 `(uid, recurrence_id)`).
     let mut master_uids = HashMap::new();
 
-    for graph_event in graph_events {
+    for graph_event in master_events {
         let outlook_id = graph_event.id.clone();
         let master_uid = graph_event.i_cal_uid.clone();
-        let is_master =
-            graph_event.event_type == "seriesMaster" || graph_event.recurrence.is_some();
 
-        if expected_master_ids.contains(outlook_id.as_str())
-            && graph_event.event_type != "seriesMaster"
-        {
+        if graph_event.event_type != "seriesMaster" {
             bail!("Expected event {outlook_id} to be a series master");
         }
 
-        match from_outlook(graph_event, &config.outlook_account) {
-            Ok(event) => {
-                if is_master {
-                    master_uids.insert(outlook_id, master_uid);
-                }
-                all_events.push(event);
-            }
-            Err(error) if expected_master_ids.contains(outlook_id.as_str()) => {
-                return Err(error).with_context(|| {
-                    format!("Failed to convert expected series master {outlook_id}")
-                });
-            }
-            Err(_) => continue,
-        }
+        let event = from_outlook(graph_event, &config.outlook_account)
+            .with_context(|| format!("Failed to convert expected series master {outlook_id}"))?;
+        master_uids.insert(outlook_id, master_uid);
+        all_events.push(event);
     }
 
     let window_masters: Vec<(String, String)> = window
@@ -119,12 +107,14 @@ pub async fn handle(cmd: ListEvents) -> Result<Vec<Event>> {
     Ok(all_events)
 }
 
+const EVENT_LIST_SELECT: &str = "id,iCalUId,subject,body,start,end,originalStartTimeZone,originalEndTimeZone,location,isAllDay,isCancelled,recurrence,attendees,organizer,reminderMinutesBeforeStart,isReminderOn,showAs,sensitivity,lastModifiedDateTime,onlineMeeting,originalStart,responseStatus,type";
+const CALENDAR_VIEW_SELECT: &str = "id,iCalUId,subject,body,start,end,originalStartTimeZone,originalEndTimeZone,location,isAllDay,isCancelled,recurrence,attendees,organizer,reminderMinutesBeforeStart,isReminderOn,showAs,sensitivity,lastModifiedDateTime,onlineMeeting,originalStart,responseStatus,type,seriesMasterId";
 const EVENT_SELECT: &str = "id,iCalUId,subject,body,start,end,originalStartTimeZone,originalEndTimeZone,location,isAllDay,isCancelled,recurrence,attendees,organizer,reminderMinutesBeforeStart,isReminderOn,showAs,sensitivity,lastModifiedDateTime,onlineMeeting,originalStart,responseStatus,type,cancelledOccurrences";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 struct WindowDiscovery {
-    event_ids: Vec<String>,
-    master_ids: HashSet<String>,
+    singles: Vec<GraphEvent>,
+    master_ids: Vec<String>,
 }
 
 async fn discover_window_events(
@@ -133,27 +123,34 @@ async fn discover_window_events(
     from: &str,
     to: &str,
 ) -> Result<WindowDiscovery> {
+    let encoded_cal = encode_path_segment(calendar_id)?;
     let path = format!(
-        "/me/calendars/{calendar_id}/calendarView?startDateTime={from}&endDateTime={to}&$select=id,type,seriesMasterId&$top=999"
+        "/me/calendars/{encoded_cal}/calendarView?startDateTime={from}&endDateTime={to}&$select={CALENDAR_VIEW_SELECT}&$top=999"
     );
-    let rows = graph
+    let rows: Vec<GraphEvent> = graph
         .get_paged(&path)
         .await
         .context("Failed to discover events in calendar window")?;
     collect_window_events(rows)
 }
 
-fn collect_window_events(rows: Vec<CalendarViewRow>) -> Result<WindowDiscovery> {
-    let mut ids = Vec::new();
-    let mut seen = HashSet::new();
-    let mut master_ids = HashSet::new();
+fn collect_window_events(rows: Vec<GraphEvent>) -> Result<WindowDiscovery> {
+    let mut singles = Vec::new();
+    let mut seen_singles = HashSet::new();
+    let mut master_ids = Vec::new();
+    let mut seen_masters = HashSet::new();
 
     for row in rows {
-        let id = match row.event_type.as_str() {
-            "singleInstance" => row.id,
+        match row.event_type.as_str() {
+            "singleInstance" => {
+                if seen_singles.insert(row.id.clone()) {
+                    singles.push(row);
+                }
+            }
             "seriesMaster" => {
-                master_ids.insert(row.id.clone());
-                row.id
+                if seen_masters.insert(row.id.clone()) {
+                    master_ids.push(row.id);
+                }
             }
             "occurrence" | "exception" => {
                 let master_id = row.series_master_id.with_context(|| {
@@ -162,26 +159,24 @@ fn collect_window_events(rows: Vec<CalendarViewRow>) -> Result<WindowDiscovery> 
                         row.event_type, row.id
                     )
                 })?;
-                master_ids.insert(master_id.clone());
-                master_id
+                if seen_masters.insert(master_id.clone()) {
+                    master_ids.push(master_id);
+                }
             }
             event_type => bail!("Unknown calendar view event type `{event_type}`"),
-        };
-
-        if seen.insert(id.clone()) {
-            ids.push(id);
         }
     }
 
     Ok(WindowDiscovery {
-        event_ids: ids,
+        singles,
         master_ids,
     })
 }
 
 async fn discover_series_master_ids(graph: &GraphClient, calendar_id: &str) -> Result<Vec<String>> {
+    let encoded_cal = encode_path_segment(calendar_id)?;
     let path = format!(
-        "/me/calendars/{calendar_id}/events?$select=id,type&$filter=type%20eq%20%27seriesMaster%27&$top=999"
+        "/me/calendars/{encoded_cal}/events?$select=id,type&$filter=type%20eq%20%27seriesMaster%27&$top=999"
     );
     let rows = graph
         .get_paged(&path)
@@ -205,11 +200,11 @@ fn collect_series_master_ids(rows: Vec<SeriesMasterIndexRow>) -> Result<Vec<Stri
     Ok(ids)
 }
 
-fn merge_event_ids(window_ids: &[String], master_ids: &[String]) -> Vec<String> {
-    let mut ids = Vec::with_capacity(window_ids.len() + master_ids.len());
+fn merge_ids(first: &[String], second: &[String]) -> Vec<String> {
+    let mut ids = Vec::with_capacity(first.len() + second.len());
     let mut seen = HashSet::new();
 
-    for id in window_ids.iter().chain(master_ids) {
+    for id in first.iter().chain(second) {
         if seen.insert(id.as_str()) {
             ids.push(id.clone());
         }
@@ -219,7 +214,8 @@ fn merge_event_ids(window_ids: &[String], master_ids: &[String]) -> Vec<String> 
 }
 
 pub(crate) async fn fetch_event(graph: &GraphClient, event_id: &str) -> Result<GraphEvent> {
-    let path = format!("/me/events/{event_id}?$select={EVENT_SELECT}");
+    let encoded_id = encode_path_segment(event_id)?;
+    let path = format!("/me/events/{encoded_id}?$select={EVENT_SELECT}");
     graph
         .get(&path)
         .await?
@@ -246,8 +242,9 @@ async fn fetch_exceptions(
     from: &str,
     to: &str,
 ) -> Result<Vec<GraphEvent>> {
+    let encoded_master = encode_path_segment(master_id)?;
     let path = format!(
-        "/me/events/{master_id}/instances?$top=999&startDateTime={from}&endDateTime={to}&$select={EVENT_SELECT}"
+        "/me/events/{encoded_master}/instances?$top=999&startDateTime={from}&endDateTime={to}&$select={EVENT_LIST_SELECT}"
     );
 
     let instances: Vec<GraphEvent> = graph
@@ -272,11 +269,33 @@ async fn fetch_exceptions(
 mod tests {
     use super::*;
 
-    fn row(id: &str, event_type: &str, series_master_id: Option<&str>) -> CalendarViewRow {
-        CalendarViewRow {
+    fn row(id: &str, event_type: &str, series_master_id: Option<&str>) -> GraphEvent {
+        GraphEvent {
             id: id.to_string(),
+            i_cal_uid: format!("{id}@outlook.com"),
+            subject: Some("Test".to_string()),
+            body: None,
+            start: None,
+            end: None,
+            original_start_time_zone: None,
+            original_end_time_zone: None,
+            location: None,
+            is_all_day: false,
+            is_cancelled: false,
+            recurrence: None,
+            attendees: Vec::new(),
+            organizer: None,
+            reminder_minutes_before_start: 0,
+            is_reminder_on: false,
+            show_as: String::new(),
+            sensitivity: String::new(),
+            last_modified_date_time: None,
+            online_meeting: None,
+            original_start: None,
+            response_status: None,
             event_type: event_type.to_string(),
             series_master_id: series_master_id.map(str::to_string),
+            cancelled_occurrences: Vec::new(),
         }
     }
 
@@ -292,7 +311,7 @@ mod tests {
         let window = collect_window_events(Vec::new()).unwrap();
         let masters = collect_series_master_ids(vec![index_row("master", "seriesMaster")]).unwrap();
 
-        assert_eq!(merge_event_ids(&window.event_ids, &masters), vec!["master"]);
+        assert_eq!(merge_ids(&window.master_ids, &masters), vec!["master"]);
     }
 
     #[test]
@@ -305,7 +324,8 @@ mod tests {
 
         let window = collect_window_events(rows).unwrap();
 
-        assert_eq!(window.event_ids, vec!["recurring"]);
+        assert!(window.singles.is_empty());
+        assert_eq!(window.master_ids, vec!["recurring"]);
     }
 
     #[test]
@@ -313,7 +333,21 @@ mod tests {
         let window = collect_window_events(vec![row("master", "seriesMaster", None)]).unwrap();
         let masters = collect_series_master_ids(vec![index_row("master", "seriesMaster")]).unwrap();
 
-        assert_eq!(merge_event_ids(&window.event_ids, &masters), vec!["master"]);
+        assert_eq!(merge_ids(&window.master_ids, &masters), vec!["master"]);
+    }
+
+    #[test]
+    fn standalone_events_stay_in_window_singles_without_refetch() {
+        let window = collect_window_events(vec![
+            row("single-1", "singleInstance", None),
+            row("single-1", "singleInstance", None),
+            row("occurrence", "occurrence", Some("master-1")),
+        ])
+        .unwrap();
+
+        let single_ids: Vec<&str> = window.singles.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(single_ids, vec!["single-1"]);
+        assert_eq!(window.master_ids, vec!["master-1"]);
     }
 
     #[test]
@@ -322,7 +356,7 @@ mod tests {
         let masters =
             collect_series_master_ids(vec![index_row("single", "singleInstance")]).unwrap();
 
-        assert!(merge_event_ids(&window.event_ids, &masters).is_empty());
+        assert!(merge_ids(&window.master_ids, &masters).is_empty());
     }
 
     #[test]
@@ -338,13 +372,10 @@ mod tests {
         ])
         .unwrap();
 
+        assert_eq!(window.master_ids, vec!["window-master"]);
         assert_eq!(
-            window.master_ids,
-            HashSet::from(["window-master".to_string()])
-        );
-        assert_eq!(
-            merge_event_ids(&window.event_ids, &masters),
-            vec!["single", "window-master", "historical-master"]
+            merge_ids(&window.master_ids, &masters),
+            vec!["window-master", "historical-master"]
         );
     }
 
@@ -377,5 +408,20 @@ mod tests {
     #[test]
     fn event_projection_includes_reminder_state() {
         assert!(EVENT_SELECT.split(',').any(|field| field == "isReminderOn"));
+        assert!(
+            EVENT_LIST_SELECT
+                .split(',')
+                .any(|field| field == "isReminderOn")
+        );
+        assert!(
+            CALENDAR_VIEW_SELECT
+                .split(',')
+                .any(|field| field == "seriesMasterId")
+        );
+        assert!(
+            !EVENT_LIST_SELECT
+                .split(',')
+                .any(|field| field == "cancelledOccurrences")
+        );
     }
 }
