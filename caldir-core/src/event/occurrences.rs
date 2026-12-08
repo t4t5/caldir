@@ -4,8 +4,11 @@ use chrono::{DateTime, Duration, Local, NaiveDateTime, Utc};
 use rrule::{RRuleSet, Tz as RTz};
 
 use crate::Event;
-use crate::event::time::parse_tzid;
+use crate::event::time::{parse_tzid, resolve_local};
 use crate::event::{EventTime, Recurrence, RecurrenceId, Status};
+
+const MAX_OCCURRENCES: usize = 50_000;
+const MAX_INTERVAL: u64 = 1_000;
 
 /// Expand a set of events into all occurrences overlapping `[from, to)`.
 pub fn expand_in_range(
@@ -60,67 +63,123 @@ pub(crate) fn expand_master(
     to: DateTime<Utc>,
     overrides: &HashMap<RecurrenceId, Event>,
 ) -> Vec<Event> {
+    expand_master_limited(master, from, to, overrides, MAX_OCCURRENCES)
+}
+
+pub(crate) fn has_master_occurrence_in_range(
+    master: &Event,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> bool {
+    !expand_master_limited(master, from, to, &HashMap::new(), 1).is_empty()
+}
+
+fn expand_master_limited(
+    master: &Event,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    overrides: &HashMap<RecurrenceId, Event>,
+    max_results: usize,
+) -> Vec<Event> {
     let Some(recurrence) = master.recurrence.as_ref() else {
         return Vec::new();
     };
 
+    if is_unsafe_rrule(&recurrence.rrule) {
+        return fallback_master(master, from, to);
+    }
+
     let rrule_str = build_rrule_set_string(&master.start, recurrence);
     let Ok(rrule_set) = rrule_str.parse::<RRuleSet>() else {
-        return if master.occurs_in_range(from, to) {
-            vec![master.clone()]
-        } else {
-            Vec::new()
-        };
+        return fallback_master(master, from, to);
     };
 
-    let wall_clock = is_wall_clock(&master.start);
-    let (after, before) = if wall_clock {
-        // Pad for the zone's offset, then filter exactly below
+    let duration = master_duration(master);
+    let span = match (&master.start, &master.end) {
+        (EventTime::Date(_), None) => Duration::days(1),
+        _ => duration.max(Duration::zero()),
+    };
+
+    let (after, before) = if is_wall_clock(&master.start) {
         let pad = Duration::days(1);
         let pseudo = |utc: DateTime<Utc>| {
             wall_clock_of(&master.start, &EventTime::DateTimeUtc(utc)).and_utc()
         };
-        (pseudo(from) - pad, pseudo(to) + pad)
+        (pseudo(from) - pad - span, pseudo(to) + pad)
+    } else if master.start.is_date() {
+        let pad = Duration::days(1);
+        (from - pad - span, to + pad)
     } else {
-        (from, to)
+        (from - span, to)
     };
 
     let tz: RTz = Utc.into();
-    let dates = rrule_set
+    let iter = rrule_set
         .after(after.with_timezone(&tz))
         .before(before.with_timezone(&tz))
-        .all(366)
-        .dates;
-
-    let duration = master_duration(master);
-
-    let mut result: Vec<Event> = dates
         .into_iter()
-        .filter_map(|occ| {
-            let occ_time = occurrence_to_event_time(&occ, &master.start);
-            let rid = RecurrenceId::from_event_time(occ_time.clone());
+        .take(MAX_OCCURRENCES);
 
-            if overrides.contains_key(&rid) {
-                return None;
-            }
+    let mut result: Vec<Event> = Vec::new();
+    for occ in iter {
+        let occ_time = occurrence_to_event_time(&occ, &master.start);
+        let rid = RecurrenceId::from_event_time(occ_time.clone());
 
-            if wall_clock && !(from..=to).contains(&occ_time.to_utc()) {
-                return None;
-            }
+        if overrides.contains_key(&rid) {
+            continue;
+        }
 
-            Some(synthesize_instance(master, occ_time, duration))
-        })
-        .collect();
+        let instance = synthesize_instance(master, occ_time, duration);
+        if !instance.occurs_in_range(from, to) {
+            continue;
+        }
+
+        result.push(instance);
+        if result.len() >= max_results {
+            break;
+        }
+    }
 
     // Overrides have their own start time (possibly rescheduled outside their original slot)
     // so we range-check them like singles.
     for override_event in overrides.values() {
+        if result.len() >= max_results {
+            break;
+        }
         if override_event.status != Status::Cancelled && override_event.occurs_in_range(from, to) {
             result.push(override_event.clone());
         }
     }
 
     result
+}
+
+fn fallback_master(master: &Event, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Event> {
+    if master.occurs_in_range(from, to) {
+        vec![master.clone()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Guard against pathological RRULEs (sub-hourly frequencies or huge intervals).
+fn is_unsafe_rrule(rrule: &str) -> bool {
+    for part in rrule.split(';') {
+        let Some((key, val)) = part.split_once('=') else {
+            continue;
+        };
+        if key.eq_ignore_ascii_case("FREQ")
+            && (val.eq_ignore_ascii_case("SECONDLY") || val.eq_ignore_ascii_case("MINUTELY"))
+        {
+            return true;
+        }
+        if key.eq_ignore_ascii_case("INTERVAL")
+            && val.parse::<u64>().is_ok_and(|n| n > MAX_INTERVAL)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 impl Event {
@@ -166,10 +225,16 @@ fn shift_end_time(
         }
         (_, _, EventTime::DateTimeUtc(dt)) => EventTime::DateTimeUtc(*dt + duration),
         (_, _, EventTime::DateTimeFloating(dt)) => EventTime::DateTimeFloating(*dt + duration),
-        (_, _, EventTime::DateTimeZoned { datetime, tzid }) => EventTime::DateTimeZoned {
-            datetime: *datetime + duration,
-            tzid: tzid.clone(),
-        },
+        (_, _, EventTime::DateTimeZoned { datetime, tzid }) => {
+            let shifted_end = match parse_tzid(tzid) {
+                Some(tz) => (resolve_local(*datetime, &tz) + duration).naive_local(),
+                None => *datetime + duration,
+            };
+            EventTime::DateTimeZoned {
+                datetime: shifted_end,
+                tzid: tzid.clone(),
+            }
+        }
         // Master is timed but instance came back as a Date — preserve master_end as-is.
         (_, _, EventTime::Date(_)) => master_end.clone(),
     };
@@ -886,18 +951,69 @@ mod tests {
         let mut master = Event::new("Standup", zoned_at("Asia/Tokyo", 2026, 1, 1, 9));
         master.recurrence = Some(Recurrence::new("FREQ=DAILY;COUNT=10"));
 
-        // 09:00 JST = 00:00 UTC, both bounds inclusive
+        // 09:00 JST = 00:00 UTC; range is half-open [from, to)
         let result = expand_in_range(vec![master], utc(2026, 1, 3, 0, 0), utc(2026, 1, 5, 0, 0));
 
         let starts: Vec<_> = result.iter().map(starts_at).collect();
+        assert_eq!(starts, vec![utc(2026, 1, 3, 0, 0), utc(2026, 1, 4, 0, 0)]);
+    }
+
+    #[test]
+    fn expands_more_than_366_daily_occurrences() {
+        // Sync window is ±365 days (730 days); a daily series must not truncate at 366.
+        let master = recurring("Standup", utc(2026, 1, 1, 9, 0), "FREQ=DAILY");
+        let result = expand_in_range(vec![master], utc(2026, 1, 1, 0, 0), utc(2028, 1, 1, 0, 0));
+
+        assert_eq!(result.len(), 730);
+    }
+
+    #[test]
+    fn includes_recurring_occurrence_starting_before_range_and_overlapping_from() {
+        // 3-day event starting Jan 1 overlaps [Jan 2, Jan 3).
+        let mut master = Event::new("Conference", EventTime::DateTimeUtc(utc(2026, 1, 1, 9, 0)));
+        master.end = Some(EventTime::DateTimeUtc(utc(2026, 1, 4, 9, 0)));
+        master.recurrence = Some(Recurrence::new("FREQ=MONTHLY;COUNT=2"));
+
+        let result = expand_in_range(vec![master], utc(2026, 1, 2, 0, 0), utc(2026, 1, 3, 0, 0));
+
+        assert_eq!(result.len(), 1);
+        assert_eq!(starts_at(&result[0]), utc(2026, 1, 1, 9, 0));
+    }
+
+    #[test]
+    fn zoned_recurrence_preserves_elapsed_duration_across_dst_transition() {
+        // Weekly 2-hour event at 01:00 Europe/Stockholm.
+        // On 2026-03-29 (spring forward 02:00 -> 03:00), 01:00 CET + 2h = 04:00 CEST.
+        let mut master = Event::new("Maintenance", zoned_at("Europe/Stockholm", 2026, 3, 22, 1));
+        master.end = Some(zoned_at("Europe/Stockholm", 2026, 3, 22, 3));
+        master.recurrence = Some(Recurrence::new("FREQ=WEEKLY;COUNT=2"));
+
+        let result = expand_in_range(vec![master], utc(2026, 3, 20, 0, 0), utc(2026, 4, 1, 0, 0));
+
+        assert_eq!(result.len(), 2);
         assert_eq!(
-            starts,
-            vec![
-                utc(2026, 1, 3, 0, 0),
-                utc(2026, 1, 4, 0, 0),
-                utc(2026, 1, 5, 0, 0)
-            ]
+            result[1].end,
+            Some(zoned_at("Europe/Stockholm", 2026, 3, 29, 4))
         );
+    }
+
+    #[test]
+    fn guards_against_pathological_rrule_frequencies_and_intervals() {
+        let secondly = recurring("Spam", utc(2026, 1, 15, 9, 0), "FREQ=SECONDLY");
+        let res = expand_in_range(
+            vec![secondly.clone()],
+            utc(2026, 1, 1, 0, 0),
+            utc(2026, 2, 1, 0, 0),
+        );
+        assert_eq!(res, vec![secondly]);
+
+        let huge_interval = recurring("Sparse", utc(2026, 1, 15, 9, 0), "FREQ=DAILY;INTERVAL=5000");
+        let res = expand_in_range(
+            vec![huge_interval.clone()],
+            utc(2026, 1, 1, 0, 0),
+            utc(2026, 2, 1, 0, 0),
+        );
+        assert_eq!(res, vec![huge_interval]);
     }
 
     #[test]

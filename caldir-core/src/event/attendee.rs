@@ -39,11 +39,16 @@ impl From<&Attendee> for Property {
 
 impl From<&Property> for Attendee {
     fn from(value: &Property) -> Self {
-        let email = value
-            .value()
-            .strip_prefix("mailto:")
-            .unwrap_or(value.value())
-            .to_string();
+        let raw = value.value();
+        let email = if raw
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("mailto:"))
+        {
+            &raw[7..]
+        } else {
+            raw
+        }
+        .to_string();
 
         let name = value.params().get("CN").map(|p| p.value().to_string());
 
@@ -73,6 +78,15 @@ mod tests {
         assert_eq!(attendee.email, "jane@example.com");
         assert_eq!(attendee.name, None);
         assert_eq!(attendee.status, None);
+    }
+
+    #[test]
+    fn parses_email_from_uppercase_mailto_value() {
+        let prop = Property::new("ATTENDEE", "MAILTO:jane@example.com").done();
+
+        let attendee = Attendee::from(&prop);
+
+        assert_eq!(attendee.email, "jane@example.com");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use super::tz_normalize::{self, Tzid};
 use crate::Tz;
-use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc};
 use icalendar::{CalendarDateTime, DatePerhapsTime};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -49,6 +49,50 @@ impl EventTime {
         matches!(self, EventTime::Date(_))
     }
 
+    /// Shift by calendar days (wall-clock) then elapsed seconds (RFC 5545 §3.3.6).
+    pub(crate) fn add_calendar_duration(&self, days: i64, seconds: i64) -> Option<Self> {
+        let day_delta = Duration::try_days(days)?;
+        let sec_delta = Duration::try_seconds(seconds)?;
+
+        match self {
+            EventTime::Date(date) => {
+                let extra_days = Duration::try_days(seconds / 86_400)?;
+                let shifted = date
+                    .checked_add_signed(day_delta)?
+                    .checked_add_signed(extra_days)?;
+                Some(EventTime::Date(shifted))
+            }
+            EventTime::DateTimeUtc(dt) => {
+                let shifted = dt
+                    .checked_add_signed(day_delta)?
+                    .checked_add_signed(sec_delta)?;
+                Some(EventTime::DateTimeUtc(shifted))
+            }
+            EventTime::DateTimeFloating(dt) => {
+                let shifted = dt
+                    .checked_add_signed(day_delta)?
+                    .checked_add_signed(sec_delta)?;
+                Some(EventTime::DateTimeFloating(shifted))
+            }
+            EventTime::DateTimeZoned { datetime, tzid } => {
+                let day_shifted = datetime.checked_add_signed(day_delta)?;
+                let shifted = if seconds == 0 {
+                    day_shifted
+                } else if let Some(tz) = parse_tzid(tzid) {
+                    resolve_local(day_shifted, &tz)
+                        .checked_add_signed(sec_delta)?
+                        .naive_local()
+                } else {
+                    day_shifted.checked_add_signed(sec_delta)?
+                };
+                Some(EventTime::DateTimeZoned {
+                    datetime: shifted,
+                    tzid: tzid.clone(),
+                })
+            }
+        }
+    }
+
     pub(crate) fn normalized(&self) -> NormalizedEventTime {
         match self {
             EventTime::Date(date) => NormalizedEventTime::Date(*date),
@@ -75,15 +119,21 @@ pub(crate) fn parse_tzid(tzid: &str) -> Option<Tz> {
 /// Convert a naive (non-zoned) datetime into a zoned datetime.
 /// Picks a deterministic answer when DST makes the wall clock ambiguous
 /// (e.g. Stockholm 02:30 on 2026-10-25, which happens twice because clocks roll back)
-fn resolve_local<Tz: TimeZone>(naive: NaiveDateTime, tz: &Tz) -> DateTime<Tz> {
+pub(crate) fn resolve_local<Tz: TimeZone>(naive: NaiveDateTime, tz: &Tz) -> DateTime<Tz> {
     if let Some(dt) = tz.from_local_datetime(&naive).earliest() {
         return dt;
     }
-    // DST gap (e.g. Stockholm 02:30 on 2026-03-29): skip forward past the jump.
-    let bumped = naive + chrono::Duration::hours(1);
-    tz.from_local_datetime(&bumped)
-        .earliest()
-        .unwrap_or_else(|| tz.from_utc_datetime(&naive))
+    // DST gap: interpret `naive` using the pre-transition offset (RFC 5545 §3.3.5),
+    // which advances past the gap by the exact transition delta (30m, 1h, 24h, …).
+    for back_hours in [1, 2, 24, 48] {
+        let probe = naive - Duration::hours(back_hours);
+        if let Some(before) = tz.from_local_datetime(&probe).latest() {
+            let offset_secs = i64::from(before.offset().fix().local_minus_utc());
+            let utc = naive - Duration::seconds(offset_secs);
+            return tz.from_utc_datetime(&utc);
+        }
+    }
+    tz.from_utc_datetime(&naive)
 }
 
 impl From<&EventTime> for DatePerhapsTime {
@@ -240,6 +290,27 @@ mod tests {
 
         // Fallback skips forward past the jump, landing at 03:30 CEST.
         assert_eq!(local.format("%Y-%m-%dT%H%M").to_string(), "2024-03-31T0330");
+    }
+
+    #[test]
+    fn to_local_handles_non_one_hour_dst_gaps() {
+        // Australia/Lord_Howe jumps 30 minutes: 2026-10-04 02:00 (+10:30) -> 02:30 (+11:00).
+        let lord_howe = Tz::get("Australia/Lord_Howe").unwrap();
+        let naive = NaiveDate::from_ymd_opt(2026, 10, 4)
+            .unwrap()
+            .and_hms_opt(2, 15, 0)
+            .unwrap();
+        let local = EventTime::DateTimeFloating(naive).to_local_tz(&lord_howe);
+        assert_eq!(local.format("%Y-%m-%dT%H%M").to_string(), "2026-10-04T0245");
+
+        // Pacific/Apia skipped 2011-12-30 entirely (-10:00 -> +14:00, 24-hour jump).
+        let apia = Tz::get("Pacific/Apia").unwrap();
+        let skipped = NaiveDate::from_ymd_opt(2011, 12, 30)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        let local = EventTime::DateTimeFloating(skipped).to_local_tz(&apia);
+        assert_eq!(local.format("%Y-%m-%dT%H%M").to_string(), "2011-12-31T1200");
     }
 
     #[test]

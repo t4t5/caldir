@@ -7,13 +7,12 @@
 //! - `(UTC+01:00) Amsterdam, Berlin, …` → `Europe/Berlin`
 //! - `Bogus/Zone` → passed through, treated as floating local time (warns once)
 
+use super::windows_zones;
 use crate::Tz;
 use std::{
     collections::HashSet,
     sync::{Mutex, OnceLock},
 };
-use strum::IntoEnumIterator;
-use windows_timezones::WindowsTimezone;
 
 pub(crate) enum Tzid {
     Iana(String),     // e.g. "Europe/London"
@@ -26,8 +25,8 @@ pub(crate) fn classify(tzid: &str) -> Tzid {
         return Tzid::Iana(tz.name().to_string());
     }
 
-    if let Some(windows_timezone) = windows_timezone(tzid) {
-        return Tzid::Iana(windows_timezone.tzdb_id().to_string());
+    if let Some(iana) = windows_zones::windows_to_iana(tzid) {
+        return Tzid::Iana(iana.to_string());
     }
 
     if let Some(seconds) = parse_fixed_offset(tzid) {
@@ -48,12 +47,6 @@ pub(crate) fn classify(tzid: &str) -> Tzid {
     }
 
     Tzid::Unknown
-}
-
-fn windows_timezone(tzid: &str) -> Option<WindowsTimezone> {
-    tzid.parse().ok().or_else(|| {
-        WindowsTimezone::iter().find(|windows_timezone| windows_timezone.description() == tzid)
-    })
 }
 
 fn offset_tzid(seconds: i32) -> Tzid {
@@ -147,11 +140,9 @@ pub(crate) fn warn_unknown(tzid: &str) {
 
 /// Map an IANA zone name to its canonical Windows equivalent. `None` for
 /// non-IANA inputs or IANA zones with no Windows counterpart.
-/// chrono-tz is only used here as the zone-name table windows-timezones maps from.
 pub fn from_iana(iana: &str) -> Option<&'static str> {
-    let tz: chrono_tz::Tz = iana.parse().ok()?;
-    let windows_timezone = WindowsTimezone::try_from(tz).ok()?;
-    Some(windows_timezone.name())
+    windows_zones::iana_to_windows(iana)
+        .or_else(|| Tz::get(iana).and_then(|tz| windows_zones::iana_to_windows(tz.name())))
 }
 
 #[cfg(test)]
@@ -170,8 +161,11 @@ mod tests {
             ("EST", "EST"),
             ("US/Pacific", "US/Pacific"),
             ("europe/stockholm", "Europe/Stockholm"),
-            // Windows names map to IANA
+            // Windows names map to canonical IANA
             ("W. Europe Standard Time", "Europe/Berlin"),
+            ("India Standard Time", "Asia/Kolkata"),
+            ("FLE Standard Time", "Europe/Kyiv"),
+            ("British Columbia Standard Time", "America/Vancouver"),
             // whole-hour offsets map to Etc/GMT zones (inverted sign!)
             ("GMT+0100", "Etc/GMT-1"),
             ("GMT+01:00", "Etc/GMT-1"),
@@ -199,7 +193,7 @@ mod tests {
             ("(UTC) Coordinated Universal Time", "Etc/UTC"),
             (
                 "(UTC+05:30) Chennai, Kolkata, Mumbai, New Delhi",
-                "Asia/Calcutta",
+                "Asia/Kolkata",
             ),
             // malformed and unknown pass through
             ("GMT+9900", "GMT+9900"),

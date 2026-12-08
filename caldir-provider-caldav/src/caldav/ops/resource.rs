@@ -1,127 +1,14 @@
 use std::collections::HashSet;
 
 use anyhow::{Context, Result, bail, ensure};
+use caldir_core::ics_normalize::{
+    LineState, next_line_state, normalize as parse_input, starts_content_line, unfold,
+};
 use caldir_core::{Event, EventInstanceId};
 use http::{Method, Request, StatusCode};
 use icalendar::parser::{Component, read_components};
 
 use crate::caldav::{CalDavClient_, create_caldav_client, event_url, url_to_href};
-
-fn unfold(data: &str) -> String {
-    icalendar::parser::unfold(&data.replace("\r\n", "\n"))
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LineState {
-    Header,
-    QuotedParam,
-    Value,
-}
-
-fn advance_line_state(mut state: LineState, line: &str) -> LineState {
-    let mut prev = None;
-    for ch in line.chars() {
-        match state {
-            // A quote only opens a parameter value; elsewhere it's literal, as icalendar reads it.
-            LineState::Header => match ch {
-                '"' if matches!(prev, Some('=' | ',')) => state = LineState::QuotedParam,
-                ':' => return LineState::Value,
-                _ => {}
-            },
-            LineState::QuotedParam => {
-                if ch == '"' {
-                    state = LineState::Header;
-                }
-            }
-            LineState::Value => return LineState::Value,
-        }
-        prev = Some(ch);
-    }
-    state
-}
-
-fn next_line_state(state: LineState, line: &str, continues: bool) -> LineState {
-    if continues {
-        advance_line_state(state, line)
-    } else if line.trim_end_matches(['\r', '\n']).is_empty() {
-        LineState::Value
-    } else {
-        advance_line_state(LineState::Header, line)
-    }
-}
-
-/// Any other line continues the previous value after a line break its producer failed to escape.
-fn starts_content_line(unfolded: &str) -> bool {
-    let line = unfolded.trim_end_matches(['\r', '\n']);
-    let rest = line.trim_start_matches(|c: char| c.is_alphanumeric() || ".,/_-".contains(c));
-    line.is_empty() || (rest.len() < line.len() && rest.starts_with([';', ':']))
-}
-
-fn join_broken_lines(unfolded: &str) -> String {
-    let mut joined = String::with_capacity(unfolded.len());
-    let mut state = LineState::Value;
-    for line in unfolded.split_inclusive('\n') {
-        let continues =
-            !joined.is_empty() && (state == LineState::QuotedParam || !starts_content_line(line));
-        if continues {
-            let mut breaks = 0;
-            while joined.ends_with('\n') {
-                joined.pop();
-                breaks += 1;
-            }
-            for _ in 0..breaks {
-                joined.push_str("\\n");
-            }
-        }
-        state = next_line_state(state, line, continues);
-        joined.push_str(line);
-    }
-    joined
-}
-
-fn parse_input(data: &str) -> String {
-    join_broken_lines(&unfold(data))
-        .split_inclusive('\n')
-        .map(normalize_line)
-        .collect()
-}
-
-// Names are case-insensitive (RFC 5545 §3.1) but the parser is not; uppercase before decoding.
-fn normalize_line(line: &str) -> String {
-    if let Some((name, _)) = line.split_once(':')
-        && (name.eq_ignore_ascii_case("BEGIN") || name.eq_ignore_ascii_case("END"))
-    {
-        return line.to_ascii_uppercase();
-    }
-
-    let mut normalized = String::with_capacity(line.len());
-    let mut start = 0;
-    let mut quoted = false;
-    for (index, ch) in line.char_indices() {
-        if ch == '"' {
-            quoted = !quoted;
-        }
-        if quoted || !matches!(ch, ';' | ':') {
-            continue;
-        }
-        let part = &line[start..index];
-        match part.split_once('=') {
-            Some((key, value)) if !key.trim().eq_ignore_ascii_case("VALUE") => {
-                normalized.push_str(&key.to_ascii_uppercase());
-                normalized.push('=');
-                normalized.push_str(value);
-            }
-            _ => normalized.push_str(&part.to_ascii_uppercase()),
-        }
-        normalized.push(ch);
-        start = index + ch.len_utf8();
-        if ch == ':' {
-            break;
-        }
-    }
-    normalized.push_str(&line[start..]);
-    normalized
-}
 
 /// Validate the complete component tree before modifying any resource.
 struct Document<'a> {

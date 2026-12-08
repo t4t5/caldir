@@ -10,7 +10,11 @@ impl TryFrom<&icalendar::Event> for Event {
     fn try_from(value: &icalendar::Event) -> Result<Self, Self::Error> {
         let start: EventTime = value.get_start().ok_or(EventError::MissingStart)?.into();
 
-        let end = value.get_end().map(EventTime::from);
+        let end = value.get_end().map(EventTime::from).or_else(|| {
+            value
+                .property_value("DURATION")
+                .and_then(|raw| parse_vevent_duration(raw, &start))
+        });
 
         let recurrence = Recurrence::from_ical_event(value);
 
@@ -106,6 +110,77 @@ impl TryFrom<icalendar::Event> for Event {
 // Google omits the property when empty, iCloud sometimes emits it bare.
 fn non_empty(s: Option<&str>) -> Option<String> {
     s.filter(|v| !v.is_empty()).map(ToString::to_string)
+}
+
+/// Parse RFC 5545 §3.3.6 non-negative VEVENT `DURATION` into an end `EventTime`.
+fn parse_vevent_duration(raw: &str, start: &EventTime) -> Option<EventTime> {
+    let raw = raw.trim();
+    // VEVENT DURATION must be non-negative (RFC 5545 §3.6.1).
+    if raw.starts_with('-') {
+        return None;
+    }
+    let body = raw
+        .strip_prefix('+')
+        .unwrap_or(raw)
+        .strip_prefix(['P', 'p'])?;
+    if body.is_empty() {
+        return None;
+    }
+
+    let (days, seconds) = if let Some(weeks) = body.strip_suffix(['W', 'w']) {
+        let w = parse_i64_digits(weeks)?;
+        (w.checked_mul(7)?, 0)
+    } else {
+        let (date_part, time_part) = match body.split_once(['T', 't']) {
+            Some((_, "")) => return None,
+            Some((d, t)) => (d, Some(t)),
+            None => (body, None),
+        };
+        let days = match date_part {
+            "" => 0,
+            d => parse_i64_digits(d.strip_suffix(['D', 'd'])?)?,
+        };
+        let seconds = match time_part {
+            Some(t) => parse_duration_time_secs(t)?,
+            None => 0,
+        };
+        (days, seconds)
+    };
+
+    start.add_calendar_duration(days, seconds)
+}
+
+fn parse_duration_time_secs(raw: &str) -> Option<i64> {
+    let original = raw;
+    let (hours, raw) = consume_duration_unit(raw, 'H')?;
+    let (minutes, raw) = consume_duration_unit(raw, 'M')?;
+    let (seconds, raw) = consume_duration_unit(raw, 'S')?;
+
+    if !raw.is_empty() || raw == original {
+        return None;
+    }
+
+    hours
+        .checked_mul(3_600)?
+        .checked_add(minutes.checked_mul(60)?)?
+        .checked_add(seconds)
+}
+
+fn consume_duration_unit(raw: &str, unit: char) -> Option<(i64, &str)> {
+    let lower = unit.to_ascii_lowercase();
+    let Some(idx) = raw.find([unit, lower]) else {
+        return Some((0, raw));
+    };
+    let (digits, rest) = raw.split_at(idx);
+    let rest = &rest[1..];
+    Some((parse_i64_digits(digits)?, rest))
+}
+
+fn parse_i64_digits(raw: &str) -> Option<i64> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok()
 }
 
 #[cfg(test)]
@@ -244,6 +319,87 @@ mod tests {
         let event = Event::try_from(ical_event).unwrap();
 
         assert_eq!(event.end, None);
+    }
+
+    #[test]
+    fn computes_end_from_duration_when_dtend_missing() {
+        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:dur@caldir\r\nDTSTART:20260515T100000Z\r\nDURATION:PT1H30M\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let event = Event::parse_single_ics(ics);
+
+        assert_eq!(
+            event.end,
+            Some(EventTime::DateTimeUtc(
+                chrono::NaiveDate::from_ymd_opt(2026, 5, 15)
+                    .unwrap()
+                    .and_hms_opt(11, 30, 0)
+                    .unwrap()
+                    .and_utc()
+            ))
+        );
+    }
+
+    #[test]
+    fn computes_all_day_end_from_duration() {
+        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:dur-date@caldir\r\nDTSTART;VALUE=DATE:20260515\r\nDURATION:P2W\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let event = Event::parse_single_ics(ics);
+
+        assert_eq!(
+            event.end,
+            Some(EventTime::Date(
+                chrono::NaiveDate::from_ymd_opt(2026, 5, 29).unwrap()
+            ))
+        );
+    }
+
+    #[test]
+    fn duration_separates_calendar_days_from_elapsed_time_across_dst() {
+        // Stockholm springs forward 2026-03-29 02:00 CET -> 03:00 CEST.
+        // P1D preserves wall clock (09:00 -> 09:00 next day, 23 elapsed hours).
+        let day_ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:dst-day@caldir\r\nDTSTART;TZID=Europe/Stockholm:20260328T090000\r\nDURATION:P1D\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let day_event = Event::parse_single_ics(day_ics);
+        assert_eq!(
+            day_event.end,
+            Some(EventTime::DateTimeZoned {
+                datetime: chrono::NaiveDate::from_ymd_opt(2026, 3, 29)
+                    .unwrap()
+                    .and_hms_opt(9, 0, 0)
+                    .unwrap(),
+                tzid: "Europe/Stockholm".to_string(),
+            })
+        );
+
+        // PT2H adds elapsed time (01:00 CET + 2h = 04:00 CEST, skipping 02:00-03:00).
+        let hour_ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:dst-hour@caldir\r\nDTSTART;TZID=Europe/Stockholm:20260329T010000\r\nDURATION:PT2H\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let hour_event = Event::parse_single_ics(hour_ics);
+        assert_eq!(
+            hour_event.end,
+            Some(EventTime::DateTimeZoned {
+                datetime: chrono::NaiveDate::from_ymd_opt(2026, 3, 29)
+                    .unwrap()
+                    .and_hms_opt(4, 0, 0)
+                    .unwrap(),
+                tzid: "Europe/Stockholm".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn dtend_takes_precedence_over_duration_and_negative_duration_is_ignored() {
+        let both_ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:both@caldir\r\nDTSTART:20260515T100000Z\r\nDTEND:20260515T120000Z\r\nDURATION:PT30M\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let both = Event::parse_single_ics(both_ics);
+        assert_eq!(
+            both.end,
+            Some(EventTime::DateTimeUtc(
+                chrono::NaiveDate::from_ymd_opt(2026, 5, 15)
+                    .unwrap()
+                    .and_hms_opt(12, 0, 0)
+                    .unwrap()
+                    .and_utc()
+            ))
+        );
+
+        let neg_ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:neg@caldir\r\nDTSTART:20260515T100000Z\r\nDURATION:-PT30M\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        assert_eq!(Event::parse_single_ics(neg_ics).end, None);
     }
 
     #[test]

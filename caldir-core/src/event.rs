@@ -3,6 +3,7 @@ mod attendee;
 mod availability;
 mod error;
 mod from_icalendar;
+pub mod ics_normalize;
 mod instance_id;
 mod occurrences;
 mod organizer;
@@ -15,6 +16,7 @@ mod to_icalendar;
 pub mod tz_normalize;
 mod visibility;
 mod vtimezone;
+mod windows_zones;
 mod x_property;
 
 pub use attachment::Attachment;
@@ -95,7 +97,8 @@ impl Event {
 
     /// Parse ICS document to list of events
     pub fn from_ics_str(contents: &str) -> Result<Vec<Result<Self, EventError>>, EventError> {
-        let icalendar: icalendar::Calendar = contents
+        let normalized = ics_normalize::normalize(contents);
+        let icalendar: icalendar::Calendar = normalized
             .parse()
             .map_err(|err| EventError::InvalidIcs(contents.to_string(), err))?;
 
@@ -137,18 +140,28 @@ impl Event {
 
     pub fn occurs_in_range(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
         let event_start = self.start.to_utc();
-        let event_end = self.end.as_ref().unwrap_or(&self.start).to_utc();
+        let event_end = match (&self.start, &self.end) {
+            (_, Some(end)) => end.to_utc(),
+            // RFC 5545 §3.6.1: DATE without DTEND lasts 1 day.
+            (EventTime::Date(date), None) => {
+                EventTime::Date(*date + chrono::Duration::days(1)).to_utc()
+            }
+            (_, None) => event_start,
+        };
 
-        // Check if event overlaps with the range [from, to]
-        event_start < to && event_end > from
+        // Overlap with half-open [from, to); zero-duration events match if start is in [from, to).
+        if event_end <= event_start {
+            event_start >= from && event_start < to
+        } else {
+            event_start < to && event_end > from
+        }
     }
 
     /// Like occurs_in_range(), but expands the RRULE for recurring events
     /// so a master with `UNTIL` in the past correctly reports no overlap.
     pub fn has_occurrence_in_range(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
         if self.recurrence.is_some() {
-            !occurrences::expand_master(self, from, to, &std::collections::HashMap::new())
-                .is_empty()
+            occurrences::has_master_occurrence_in_range(self, from, to)
         } else {
             self.occurs_in_range(from, to)
         }
@@ -624,6 +637,33 @@ END:VCALENDAR
         let to = Utc.with_ymd_and_hms(2026, 5, 16, 0, 0, 0).unwrap();
 
         assert!(event.occurs_in_range(from, to));
+    }
+
+    #[test]
+    fn occurs_in_range_includes_zero_duration_event_at_range_start() {
+        let event = Event::new(
+            "Point",
+            EventTime::DateTimeUtc(Utc.with_ymd_and_hms(2026, 5, 15, 0, 0, 0).unwrap()),
+        );
+
+        let from = Utc.with_ymd_and_hms(2026, 5, 15, 0, 0, 0).unwrap();
+        let to = Utc.with_ymd_and_hms(2026, 5, 16, 0, 0, 0).unwrap();
+
+        assert!(event.occurs_in_range(from, to));
+        assert!(!event.occurs_in_range(Utc.with_ymd_and_hms(2026, 5, 14, 0, 0, 0).unwrap(), from));
+    }
+
+    #[test]
+    fn occurs_in_range_defaults_all_day_without_dtend_to_one_day() {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 5, 15).unwrap();
+        let event = Event::new("All-day", EventTime::Date(date));
+        let day_start = EventTime::Date(date).to_utc();
+        let day_mid = day_start + chrono::Duration::hours(12);
+        let next_day = EventTime::Date(date + chrono::Duration::days(1)).to_utc();
+
+        assert!(event.occurs_in_range(day_start, next_day));
+        assert!(event.occurs_in_range(day_mid, next_day));
+        assert!(!event.occurs_in_range(next_day, next_day + chrono::Duration::days(1)));
     }
 
     #[test]
