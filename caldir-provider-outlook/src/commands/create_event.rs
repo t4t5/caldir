@@ -9,7 +9,7 @@ use crate::constants::{OUTLOOK_EVENT_ID_PROPERTY, PROVIDER_NAME};
 use crate::graph_api::client::{GraphClient, encode_path_segment};
 use crate::graph_api::types::GraphEvent;
 use crate::outlook_event::from_outlook::{
-    from_outlook, is_utc_zone, parse_graph_datetime, resolve_non_utc_tz,
+    all_day_date, from_outlook, is_utc_zone, parse_graph_datetime, resolve_non_utc_tz,
 };
 use crate::outlook_event::to_outlook::to_outlook;
 use crate::remote_config::OutlookRemoteConfig;
@@ -161,11 +161,7 @@ fn instance_original_date(instance: &GraphEvent) -> Option<NaiveDate> {
 
     if let Some(s) = instance.original_start.as_deref() {
         if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-            let utc = dt.with_timezone(&Utc);
-            return Some(match orig_tz {
-                Some(tz) => utc.with_timezone(&tz).date_naive(),
-                None => utc.date_naive(),
-            });
+            return Some(all_day_date(dt.with_timezone(&Utc).naive_utc(), orig_tz));
         }
         if let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
             return Some(date);
@@ -174,10 +170,8 @@ fn instance_original_date(instance: &GraphEvent) -> Option<NaiveDate> {
 
     let dtz = instance.start.as_ref()?;
     if let Ok(dt) = parse_graph_datetime(&dtz.date_time) {
-        if is_utc_zone(&dtz.time_zone)
-            && let Some(tz) = orig_tz
-        {
-            return Some(Utc.from_utc_datetime(&dt).with_timezone(&tz).date_naive());
+        if is_utc_zone(&dtz.time_zone) {
+            return Some(all_day_date(dt, orig_tz));
         }
         return Some(dt.date());
     }
@@ -288,6 +282,18 @@ mod tests {
         let instances = [inst];
         let rid = EventTime::Date(NaiveDate::from_ymd_opt(2026, 5, 10).unwrap());
         let matched = find_matching_instance(&instances, &rid).expect("should match local date");
+        assert_eq!(matched.id, "inst-allday");
+    }
+
+    #[test]
+    fn matches_unshifted_all_day_instance_in_utc_minus_timezone() {
+        let mut inst = instance("inst-allday", Some("2026-05-10T00:00:00Z"));
+        inst.is_all_day = true;
+        inst.original_start_time_zone = Some("Pacific Standard Time".to_string());
+
+        let instances = [inst];
+        let rid = EventTime::Date(NaiveDate::from_ymd_opt(2026, 5, 10).unwrap());
+        let matched = find_matching_instance(&instances, &rid).expect("should match UTC date");
         assert_eq!(matched.id, "inst-allday");
     }
 }

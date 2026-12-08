@@ -6,7 +6,7 @@ use caldir_core::{
     Attendee, Availability, Event, EventTime, EventUid, Organizer, ParticipationStatus, Recurrence,
     RecurrenceId, Reminder, Status, Visibility, XProperty, tz_normalize,
 };
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 
 use crate::constants::{
     HTML_DESC_PROPERTY, OUTLOOK_CONFERENCE_PROPERTY, OUTLOOK_EVENT_ID_PROPERTY,
@@ -237,12 +237,9 @@ fn parse_original_start(
 ) -> Result<EventTime> {
     if is_all_day {
         if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-            let utc = dt.with_timezone(&Utc);
-            let date = match original_timezone.and_then(resolve_non_utc_tz) {
-                Some(tz) => utc.with_timezone(&tz).date_naive(),
-                None => utc.date_naive(),
-            };
-            return Ok(EventTime::Date(date));
+            let utc = dt.with_timezone(&Utc).naive_utc();
+            let tz = original_timezone.and_then(resolve_non_utc_tz);
+            return Ok(EventTime::Date(all_day_date(utc, tz)));
         }
         let date = NaiveDate::parse_from_str(s, "%Y-%m-%d")
             .map_err(|e| anyhow::anyhow!("Failed to parse all-day originalStart '{}': {}", s, e))?;
@@ -252,6 +249,18 @@ fn parse_original_start(
         .map_err(|e| anyhow::anyhow!("Failed to parse originalStart '{}': {}", s, e))?
         .with_timezone(&Utc);
     Ok(EventTime::DateTimeUtc(dt))
+}
+
+/// Date of an all-day boundary Graph returned in UTC. Shifted values (e.g.
+/// `22:00Z` for a UTC+2 midnight) convert back to `original_tz`; an unshifted
+/// UTC midnight is taken as-is.
+pub(crate) fn all_day_date(utc: NaiveDateTime, original_tz: Option<Tz>) -> NaiveDate {
+    match original_tz {
+        Some(tz) if utc.time() != NaiveTime::MIN => {
+            Utc.from_utc_datetime(&utc).with_timezone(&tz).date_naive()
+        }
+        _ => utc.date(),
+    }
 }
 
 /// Resolve a Graph timezone name to a non-UTC `Tz` if possible.
@@ -299,12 +308,9 @@ fn parse_datetime_timezone(
     };
 
     if is_all_day {
-        if is_utc_zone(timezone)
-            && let Some(tz) = original_timezone.and_then(resolve_non_utc_tz)
-        {
-            return Ok(EventTime::Date(
-                Utc.from_utc_datetime(&dt).with_timezone(&tz).date_naive(),
-            ));
+        if is_utc_zone(timezone) {
+            let tz = original_timezone.and_then(resolve_non_utc_tz);
+            return Ok(EventTime::Date(all_day_date(dt, tz)));
         }
         return Ok(EventTime::Date(dt.date()));
     }
@@ -856,6 +862,34 @@ mod tests {
             result.recurrence_id.unwrap().as_event_time(),
             &EventTime::Date(NaiveDate::from_ymd_opt(2026, 5, 10).unwrap())
         );
+    }
+
+    #[test]
+    fn all_day_event_at_utc_midnight_keeps_date_in_utc_minus_zone() {
+        // Unshifted all-day value: converting 00:00Z to Pacific would land on the previous day.
+        let mut event = minimal_graph_event();
+        event.is_all_day = true;
+        event.start = Some(DateTimeTimeZone {
+            date_time: "2026-05-10T00:00:00.0000000".to_string(),
+            time_zone: "UTC".to_string(),
+        });
+        event.end = Some(DateTimeTimeZone {
+            date_time: "2026-05-11T00:00:00.0000000".to_string(),
+            time_zone: "UTC".to_string(),
+        });
+        event.original_start = Some("2026-05-10T00:00:00Z".to_string());
+        event.original_start_time_zone = Some("Pacific Standard Time".to_string());
+
+        let result = from_outlook(event, "me@example.com").unwrap();
+        let may_10 = EventTime::Date(NaiveDate::from_ymd_opt(2026, 5, 10).unwrap());
+        assert_eq!(result.start, may_10);
+        assert_eq!(
+            result.end,
+            Some(EventTime::Date(
+                NaiveDate::from_ymd_opt(2026, 5, 11).unwrap()
+            ))
+        );
+        assert_eq!(result.recurrence_id.unwrap().as_event_time(), &may_10);
     }
 
     #[test]
