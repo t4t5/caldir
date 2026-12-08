@@ -5,15 +5,49 @@ use caldir_core::Event;
 use caldir_core::rpc::ListEvents;
 use chrono::{DateTime, Utc};
 
-use crate::http;
+use crate::cache::{CachedFeed, FeedCache};
+use crate::http::{self, CacheValidators, FetchOutcome};
 use crate::remote_config::WebcalRemoteConfig;
 
 pub async fn handle(cmd: ListEvents) -> Result<Vec<Event>> {
     let config = WebcalRemoteConfig::try_from(&cmd.remote)?;
+    let url = http::normalize_feed_url(&config.webcal_url)?;
 
-    let feed = http::fetch_feed(&config.webcal_url).await?;
+    let cache = FeedCache::default_store();
+    let cached = cache.as_ref().and_then(|store| store.load(&url));
+    let validators = cached
+        .as_ref()
+        .map(|entry| CacheValidators {
+            etag: entry.etag.clone(),
+            last_modified: entry.last_modified_header.clone(),
+        })
+        .unwrap_or_default();
 
-    let all_events: Vec<Event> = Event::from_ics_str(&feed.body)
+    let (body, feed_last_modified) = match http::fetch_feed_conditional(&url, &validators).await? {
+        FetchOutcome::NotModified => {
+            let entry =
+                cached.ok_or_else(|| anyhow::anyhow!("Received HTTP 304 without a cached feed"))?;
+            (entry.body, entry.last_modified)
+        }
+        FetchOutcome::Fresh(feed) => {
+            if let Some(store) = cache.as_ref()
+                && (feed.etag.is_some() || feed.last_modified_header.is_some())
+            {
+                let _ = store.save(
+                    &url,
+                    &CachedFeed {
+                        etag: feed.etag,
+                        last_modified_header: feed.last_modified_header,
+                        last_modified: feed.last_modified,
+                        body: feed.body.clone(),
+                    },
+                );
+            }
+            (feed.body, feed.last_modified)
+        }
+    };
+
+    let all_events: Vec<Event> = Event::from_ics_str(&body)
         .map_err(|e| anyhow::anyhow!("Failed to parse webcal feed: {e}"))?
         .into_iter()
         .filter_map(|result| match result {
@@ -25,7 +59,7 @@ pub async fn handle(cmd: ListEvents) -> Result<Vec<Event>> {
         })
         .map(|mut event| {
             if event.last_modified.is_none() {
-                event.last_modified = feed.last_modified;
+                event.last_modified = feed_last_modified;
             }
             event
         })

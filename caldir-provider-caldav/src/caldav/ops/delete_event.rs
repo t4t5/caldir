@@ -38,7 +38,7 @@ pub async fn delete_event(
         .request_raw(request)
         .await
         .context("Failed to delete CalDAV resource")?;
-    if parts.status == StatusCode::NOT_FOUND {
+    if matches!(parts.status, StatusCode::NOT_FOUND | StatusCode::GONE) {
         return Ok(());
     }
     check_write_status(parts.status)

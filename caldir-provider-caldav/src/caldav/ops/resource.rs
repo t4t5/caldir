@@ -387,7 +387,7 @@ pub(super) async fn get_resource(caldav: &CalDavClient_, href: &str) -> Result<O
         .request_raw(request)
         .await
         .context("Failed to read CalDAV resource")?;
-    if parts.status == StatusCode::NOT_FOUND {
+    if matches!(parts.status, StatusCode::NOT_FOUND | StatusCode::GONE) {
         return Ok(None);
     }
     ensure!(
@@ -395,6 +395,11 @@ pub(super) async fn get_resource(caldav: &CalDavClient_, href: &str) -> Result<O
         "Failed to read CalDAV resource: {}",
         parts.status
     );
+    let data = std::str::from_utf8(&body)?;
+    // Some servers (e.g. Zoho) return 200 OK with an empty body for deleted resources.
+    if data.trim().is_empty() {
+        return Ok(None);
+    }
     Ok(Some(Resource {
         href: href.to_owned(),
         etag: parts
@@ -402,7 +407,7 @@ pub(super) async fn get_resource(caldav: &CalDavClient_, href: &str) -> Result<O
             .get("ETag")
             .map(|v| v.to_str().map(str::to_owned))
             .transpose()?,
-        data: std::str::from_utf8(&body)?.to_owned(),
+        data: data.to_owned(),
     }))
 }
 
@@ -462,6 +467,14 @@ impl std::fmt::Display for QueryStatus {
 
 impl std::error::Error for QueryStatus {}
 
+const MULTIGET_BATCH_SIZE: usize = 100;
+
+struct MultistatusEntry {
+    href: String,
+    etag: Option<String>,
+    data: Option<String>,
+}
+
 pub(super) async fn query(
     caldav: &CalDavClient_,
     calendar_url: &str,
@@ -470,11 +483,12 @@ pub(super) async fn query(
     let body = format!(
         r#"<C:calendar-query xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><prop><getetag/><C:calendar-data/></prop><C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">{filter}</C:comp-filter></C:comp-filter></C:filter></C:calendar-query>"#
     );
+    let calendar_href = url_to_href(calendar_url);
     let request = Request::builder()
         .method("REPORT")
-        .uri(caldav.relative_uri(&url_to_href(calendar_url))?)
+        .uri(caldav.relative_uri(&calendar_href)?)
         .header("Depth", "1")
-        .header("Content-Type", "application/xml")
+        .header("Content-Type", "application/xml; charset=utf-8")
         .body(body)?;
     let (parts, body) = caldav
         .request_raw(request)
@@ -483,16 +497,88 @@ pub(super) async fn query(
     if parts.status != StatusCode::MULTI_STATUS {
         return Err(QueryStatus(parts.status).into());
     }
-    parse_multistatus(std::str::from_utf8(&body)?, &url_to_href(calendar_url))
+    let entries = parse_multistatus_entries(std::str::from_utf8(&body)?, &calendar_href)?;
+    let mut resources = Vec::with_capacity(entries.len());
+    let mut missing_hrefs = Vec::new();
+    for entry in entries {
+        match entry.data {
+            Some(data) => resources.push(Resource {
+                href: entry.href,
+                etag: entry.etag,
+                data,
+            }),
+            // Servers like Zoho omit calendar-data in calendar-query; fetch via multiget.
+            None => missing_hrefs.push(entry.href),
+        }
+    }
+    if !missing_hrefs.is_empty() {
+        resources.extend(multiget(caldav, &calendar_href, &missing_hrefs).await?);
+    }
+    Ok(resources)
+}
+
+async fn multiget(
+    caldav: &CalDavClient_,
+    calendar_href: &str,
+    hrefs: &[String],
+) -> Result<Vec<Resource>> {
+    let mut resources = Vec::with_capacity(hrefs.len());
+    for chunk in hrefs.chunks(MULTIGET_BATCH_SIZE) {
+        let href_elements: String = chunk
+            .iter()
+            .map(|href| format!("<href>{}</href>", xml_escape(href)))
+            .collect();
+        let body = format!(
+            r#"<C:calendar-multiget xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><prop><getetag/><C:calendar-data/></prop>{href_elements}</C:calendar-multiget>"#
+        );
+        let request = Request::builder()
+            .method("REPORT")
+            .uri(caldav.relative_uri(calendar_href)?)
+            .header("Depth", "1")
+            .header("Content-Type", "application/xml; charset=utf-8")
+            .body(body)?;
+        let (parts, body) = caldav
+            .request_raw(request)
+            .await
+            .context("Failed to multiget CalDAV resources")?;
+        if parts.status != StatusCode::MULTI_STATUS {
+            return Err(QueryStatus(parts.status).into());
+        }
+        let batch = parse_multistatus(std::str::from_utf8(&body)?, calendar_href)?;
+        ensure!(
+            batch.len() == chunk.len(),
+            "CalDAV calendar-multiget returned {} of {} requested resources",
+            batch.len(),
+            chunk.len()
+        );
+        resources.extend(batch);
+    }
+    Ok(resources)
 }
 
 fn parse_multistatus(body: &str, calendar_href: &str) -> Result<Vec<Resource>> {
+    parse_multistatus_entries(body, calendar_href)?
+        .into_iter()
+        .map(|entry| {
+            Ok(Resource {
+                href: entry.href,
+                etag: entry.etag,
+                data: entry
+                    .data
+                    .context("Missing calendar-data in CalDAV response")?,
+            })
+        })
+        .collect()
+}
+
+fn parse_multistatus_entries(body: &str, calendar_href: &str) -> Result<Vec<MultistatusEntry>> {
     let doc = roxmltree::Document::parse(body)?;
     ensure!(
         doc.root_element().has_tag_name(("DAV:", "multistatus")),
         "Expected DAV multistatus"
     );
-    let mut resources = Vec::new();
+    let normalized_calendar_href = calendar_href.trim_end_matches('/');
+    let mut entries = Vec::new();
     for response in doc
         .root_element()
         .children()
@@ -503,12 +589,11 @@ fn parse_multistatus(body: &str, calendar_href: &str) -> Result<Vec<Resource>> {
             .find(|n| n.has_tag_name(("DAV:", "href")))
             .and_then(|n| n.text())
             .context("Missing resource href")?;
-        let mut etag = None;
-        let mut data = None;
-        let is_collection = url_to_href(href) == calendar_href;
-        let mut missing_collection_properties = false;
+        let is_collection = url_to_href(href).trim_end_matches('/') == normalized_calendar_href;
+
+        // Response-level status (e.g. 403/404 on the resource itself).
         for status_node in response
-            .descendants()
+            .children()
             .filter(|n| n.has_tag_name(("DAV:", "status")))
         {
             let status = status_node.text().unwrap_or_default();
@@ -516,39 +601,60 @@ fn parse_multistatus(body: &str, calendar_href: &str) -> Result<Vec<Resource>> {
                 .split_whitespace()
                 .nth(1)
                 .context("Missing DAV status code")?;
-            if is_collection
-                && code == "404"
-                && status_node
-                    .parent()
-                    .is_some_and(|n| n.has_tag_name(("DAV:", "propstat")))
-            {
+            ensure!(code == "200", "CalDAV resource {href}: {status}");
+        }
+
+        let mut etag = None;
+        let mut data = None;
+        let mut missing_collection_properties = false;
+
+        for propstat in response
+            .children()
+            .filter(|n| n.has_tag_name(("DAV:", "propstat")))
+        {
+            let status = propstat
+                .children()
+                .find(|n| n.has_tag_name(("DAV:", "status")))
+                .and_then(|n| n.text())
+                .unwrap_or_default();
+            let code = status
+                .split_whitespace()
+                .nth(1)
+                .context("Missing DAV status code")?;
+            if is_collection && code == "404" {
                 missing_collection_properties = true;
                 continue;
             }
             ensure!(code == "200", "CalDAV resource {href}: {status}");
-        }
-        for prop in response.descendants() {
-            if prop.has_tag_name(("DAV:", "getetag")) {
-                etag = prop.text().map(str::to_owned);
-            } else if prop.has_tag_name(("urn:ietf:params:xml:ns:caldav", "calendar-data")) {
-                data = prop.text().map(str::to_owned);
+
+            for prop in propstat
+                .children()
+                .filter(|n| n.has_tag_name(("DAV:", "prop")))
+                .flat_map(|p| p.children())
+            {
+                if prop.has_tag_name(("DAV:", "getetag")) {
+                    etag = prop.text().map(str::to_owned);
+                } else if prop.has_tag_name(("urn:ietf:params:xml:ns:caldav", "calendar-data")) {
+                    data = prop.text().map(str::to_owned);
+                }
             }
         }
-        // iCloud includes the collection itself, whose calendar-data property is absent.
-        if missing_collection_properties && data.is_none() {
+
+        // iCloud and Zoho include the collection itself without calendar-data.
+        if is_collection && data.is_none() {
             continue;
         }
         ensure!(
             !missing_collection_properties,
             "CalDAV resource {href}: missing properties on calendar object"
         );
-        resources.push(Resource {
+        entries.push(MultistatusEntry {
             href: href.to_owned(),
             etag,
-            data: data.context("Missing calendar-data in CalDAV response")?,
+            data,
         });
     }
-    Ok(resources)
+    Ok(entries)
 }
 
 pub(super) async fn put(
@@ -563,7 +669,7 @@ pub(super) async fn put(
     let mut request = Request::builder()
         .method(Method::PUT)
         .uri(caldav.relative_uri(href)?)
-        .header("Content-Type", "text/calendar");
+        .header("Content-Type", "text/calendar; charset=utf-8");
     request = match etag {
         Some(etag) => request.header("If-Match", etag),
         None => request.header("If-None-Match", "*"),
