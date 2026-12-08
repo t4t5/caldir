@@ -2,13 +2,15 @@ use anyhow::{Context, Result, anyhow};
 use caldir_core::provider::ProviderStorage;
 use caldir_core::rpc::CreateEvent;
 use caldir_core::{Event, EventTime};
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 
 use crate::app_config::AppConfigStore;
 use crate::constants::{OUTLOOK_EVENT_ID_PROPERTY, PROVIDER_NAME};
-use crate::graph_api::client::GraphClient;
-use crate::graph_api::types::{GraphEvent, GraphResponse};
-use crate::outlook_event::from_outlook::from_outlook;
+use crate::graph_api::client::{GraphClient, encode_path_segment};
+use crate::graph_api::types::GraphEvent;
+use crate::outlook_event::from_outlook::{
+    from_outlook, is_utc_zone, parse_graph_datetime, resolve_non_utc_tz,
+};
 use crate::outlook_event::to_outlook::to_outlook;
 use crate::remote_config::OutlookRemoteConfig;
 use crate::session::SessionStore;
@@ -51,7 +53,8 @@ pub async fn handle(cmd: CreateEvent) -> Result<Event> {
             })?;
 
         let body = to_outlook(&cmd.event);
-        let path = format!("/me/events/{}", instance_id);
+        let encoded_id = encode_path_segment(&instance_id)?;
+        let path = format!("/me/events/{encoded_id}");
         let response = graph.patch(&path, &body).await.with_context(|| {
             format!(
                 "Failed to patch recurring instance: {}",
@@ -77,7 +80,8 @@ pub async fn handle(cmd: CreateEvent) -> Result<Event> {
 
     let body = to_outlook(&cmd.event);
 
-    let path = format!("/me/calendars/{}/events", config.outlook_calendar_id);
+    let calendar_id = encode_path_segment(&config.outlook_calendar_id)?;
+    let path = format!("/me/calendars/{calendar_id}/events");
     let response = graph.post(&path, &body).await.with_context(|| {
         format!(
             "Failed to create event: {}",
@@ -94,33 +98,40 @@ pub async fn handle(cmd: CreateEvent) -> Result<Event> {
 }
 
 /// Find the Outlook instance id whose `originalStart` matches the override's
-/// `recurrence_id`. We query a ±1 day window around the recurrence_id so
+/// `recurrence_id`. We query a padded window around the recurrence_id so
 /// timezone skew doesn't push the instance out of range.
 pub(crate) async fn find_instance_id(
     graph: &GraphClient,
     master_id: &str,
     recurrence_id: &EventTime,
 ) -> Result<Option<String>> {
-    let rid_utc = recurrence_id.to_utc();
+    let (start, end) = match recurrence_id {
+        EventTime::Date(d) => {
+            let anchor = d.and_hms_opt(0, 0, 0).expect("valid midnight").and_utc();
+            (
+                (anchor - Duration::days(2)).format("%Y-%m-%dT%H:%M:%SZ"),
+                (anchor + Duration::days(2)).format("%Y-%m-%dT%H:%M:%SZ"),
+            )
+        }
+        _ => {
+            let rid_utc = recurrence_id.to_utc();
+            (
+                (rid_utc - Duration::days(1)).format("%Y-%m-%dT%H:%M:%SZ"),
+                (rid_utc + Duration::days(1)).format("%Y-%m-%dT%H:%M:%SZ"),
+            )
+        }
+    };
 
-    let start = (rid_utc - Duration::days(1)).format("%Y-%m-%dT%H:%M:%SZ");
-    let end = (rid_utc + Duration::days(1)).format("%Y-%m-%dT%H:%M:%SZ");
-
+    let encoded_master = encode_path_segment(master_id)?;
     let path = format!(
-        "/me/events/{}/instances?startDateTime={}&endDateTime={}",
-        master_id, start, end
+        "/me/events/{encoded_master}/instances?startDateTime={start}&endDateTime={end}&$top=999"
     );
-    let response = graph
-        .get(&path)
+    let instances: Vec<GraphEvent> = graph
+        .get_paged(&path)
         .await
         .with_context(|| format!("Failed to list instances of master {}", master_id))?;
 
-    let body: GraphResponse<GraphEvent> = response
-        .json()
-        .await
-        .context("Failed to parse instances response")?;
-
-    Ok(find_matching_instance(&body.value, recurrence_id).map(|instance| instance.id.clone()))
+    Ok(find_matching_instance(&instances, recurrence_id).map(|instance| instance.id.clone()))
 }
 
 /// Pick the instance whose scheduled start lines up with `recurrence_id`.
@@ -130,41 +141,64 @@ fn find_matching_instance<'a>(
     instances: &'a [GraphEvent],
     recurrence_id: &EventTime,
 ) -> Option<&'a GraphEvent> {
+    if let EventTime::Date(target_date) = recurrence_id {
+        return instances
+            .iter()
+            .find(|inst| instance_original_date(inst) == Some(*target_date));
+    }
+
     let target = recurrence_id.to_utc();
     instances
         .iter()
         .find(|inst| instance_original_start_utc(inst) == Some(target))
 }
 
+fn instance_original_date(instance: &GraphEvent) -> Option<NaiveDate> {
+    let orig_tz = instance
+        .original_start_time_zone
+        .as_deref()
+        .and_then(resolve_non_utc_tz);
+
+    if let Some(s) = instance.original_start.as_deref() {
+        if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+            let utc = dt.with_timezone(&Utc);
+            return Some(match orig_tz {
+                Some(tz) => utc.with_timezone(&tz).date_naive(),
+                None => utc.date_naive(),
+            });
+        }
+        if let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+            return Some(date);
+        }
+    }
+
+    let dtz = instance.start.as_ref()?;
+    if let Ok(dt) = parse_graph_datetime(&dtz.date_time) {
+        if is_utc_zone(&dtz.time_zone)
+            && let Some(tz) = orig_tz
+        {
+            return Some(Utc.from_utc_datetime(&dt).with_timezone(&tz).date_naive());
+        }
+        return Some(dt.date());
+    }
+    NaiveDate::parse_from_str(&dtz.date_time, "%Y-%m-%d").ok()
+}
+
 fn instance_original_start_utc(instance: &GraphEvent) -> Option<DateTime<Utc>> {
     if let Some(s) = instance.original_start.as_deref()
-        && let Some(dt) = parse_original_start_utc(s, instance.is_all_day)
+        && let Ok(dt) = DateTime::parse_from_rfc3339(s)
     {
-        return Some(dt);
+        return Some(dt.with_timezone(&Utc));
     }
     let dtz = instance.start.as_ref()?;
-    parse_start_utc(&dtz.date_time, instance.is_all_day)
-}
-
-fn parse_original_start_utc(s: &str, is_all_day: bool) -> Option<DateTime<Utc>> {
-    if is_all_day {
-        let date = NaiveDate::parse_from_str(&s[..s.len().min(10)], "%Y-%m-%d").ok()?;
-        return date.and_hms_opt(0, 0, 0).map(|dt| dt.and_utc());
+    let dt = parse_graph_datetime(&dtz.date_time).ok()?;
+    if let Some(tz) = resolve_non_utc_tz(&dtz.time_zone) {
+        return tz
+            .from_local_datetime(&dt)
+            .earliest()
+            .map(|local| local.with_timezone(&Utc));
     }
-    DateTime::parse_from_rfc3339(s)
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc))
-}
-
-fn parse_start_utc(s: &str, is_all_day: bool) -> Option<DateTime<Utc>> {
-    if is_all_day {
-        let date = NaiveDate::parse_from_str(&s[..s.len().min(10)], "%Y-%m-%d").ok()?;
-        return date.and_hms_opt(0, 0, 0).map(|dt| dt.and_utc());
-    }
-    chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f")
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
-        .ok()
-        .map(|dt| dt.and_utc())
+    Some(dt.and_utc())
 }
 
 #[cfg(test)]
@@ -197,6 +231,7 @@ mod tests {
             original_start: original_start.map(|s| s.to_string()),
             response_status: None,
             event_type: String::new(),
+            series_master_id: None,
             cancelled_occurrences: Vec::new(),
         }
     }
@@ -242,5 +277,17 @@ mod tests {
 
         let matched = find_matching_instance(&instances, &rid).expect("should match");
         assert_eq!(matched.id, "inst-zoned");
+    }
+
+    #[test]
+    fn matches_all_day_instance_in_utc_plus_timezone() {
+        let mut inst = instance("inst-allday", Some("2026-05-09T22:00:00Z"));
+        inst.is_all_day = true;
+        inst.original_start_time_zone = Some("W. Europe Standard Time".to_string());
+
+        let instances = [inst];
+        let rid = EventTime::Date(NaiveDate::from_ymd_opt(2026, 5, 10).unwrap());
+        let matched = find_matching_instance(&instances, &rid).expect("should match local date");
+        assert_eq!(matched.id, "inst-allday");
     }
 }

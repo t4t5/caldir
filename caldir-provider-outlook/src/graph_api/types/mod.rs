@@ -33,17 +33,9 @@ pub struct GraphCalendar {
     #[serde(default)]
     pub color: String,
     #[serde(default)]
+    pub hex_color: String,
+    #[serde(default)]
     pub can_edit: bool,
-}
-
-/// Minimal event row used to discover logical events in a calendar view.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CalendarViewRow {
-    pub id: String,
-    #[serde(rename = "type")]
-    pub event_type: String,
-    pub series_master_id: Option<String>,
 }
 
 /// Minimal event row used to index recurring series masters.
@@ -86,18 +78,15 @@ pub struct GraphEvent {
     pub is_cancelled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recurrence: Option<PatternedRecurrence>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub attendees: Vec<GraphAttendee>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub organizer: Option<GraphRecipient>,
-    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    #[serde(default)]
     pub reminder_minutes_before_start: i64,
-    /// Outlook ignores `reminderMinutesBeforeStart` unless this is also set, so
-    /// `to_outlook` always emits both. On inbound this is the source of truth
-    /// for whether a reminder exists — `reminderMinutesBeforeStart` retains its
-    /// last value (typically the mailbox default of 15) even when the user has
-    /// turned the reminder off.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// Outlook ignores `reminderMinutesBeforeStart` unless this is also set.
+    /// Always serialized so PATCH can turn reminders off or set 0 minutes.
+    #[serde(default)]
     pub is_reminder_on: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub show_as: String,
@@ -124,6 +113,9 @@ pub struct GraphEvent {
     /// dropped).
     #[serde(default, rename = "type", skip_serializing_if = "String::is_empty")]
     pub event_type: String,
+    /// Set on expanded `occurrence` and `exception` rows returned by `calendarView`.
+    #[serde(default, skip_serializing)]
+    pub series_master_id: Option<String>,
     /// `OID.{seriesMasterId}.{YYYY-MM-DD}` per occurrence deleted from the
     /// series. Only returned on a GET of a series master by id.
     #[serde(default, skip_serializing)]
@@ -225,8 +217,4 @@ impl GraphUser {
 
 fn is_false(b: &bool) -> bool {
     !*b
-}
-
-fn is_zero_i64(n: &i64) -> bool {
-    *n == 0
 }
