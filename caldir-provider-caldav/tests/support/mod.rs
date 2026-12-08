@@ -64,6 +64,9 @@ pub struct State {
     pub omit_etag: bool,
     pub fail_readback: bool,
     pub bump_sibling_timestamps: bool,
+    pub zoho_style_query: bool,
+    pub deleted_get_empty_200: bool,
+    pub deleted_status: u16,
 }
 impl State {
     fn respond(&mut self, request: Request) -> Response<Full<Bytes>> {
@@ -77,13 +80,37 @@ impl State {
                 }
                 (200, self.data.clone().unwrap())
             }
-            "GET" => (404, String::new()),
+            "GET" if self.deleted_get_empty_200 => (200, String::new()),
+            "GET" => (self.deleted_status, String::new()),
             "REPORT" if self.read_status.is_some() => (self.read_status.unwrap(), String::new()),
             "REPORT" if self.reject_uid_filter && request.body.contains("<C:prop-filter") => {
                 (412, String::new())
             }
             "REPORT" if self.report_status.is_some() => {
                 (self.report_status.unwrap(), String::new())
+            }
+            "REPORT" if self.zoho_style_query && request.body.contains("<C:calendar-query") => {
+                let mut entries = String::from(
+                    r#"<response><href>/calendar/</href><propstat><prop/><status>HTTP/1.1 200 OK</status></propstat></response>"#,
+                );
+                if self.report_data.is_some() || self.data.is_some() {
+                    entries += &format!(
+                        r#"<response><href>{}</href><propstat><prop><getetag>"{}"</getetag></prop><status>HTTP/1.1 200 OK</status></propstat></response>"#,
+                        self.href, self.version
+                    );
+                }
+                for (href, _) in &self.extra_resources {
+                    entries += &format!(
+                        r#"<response><href>{href}</href><propstat><prop><getetag>"{}"</getetag></prop><status>HTTP/1.1 200 OK</status></propstat></response>"#,
+                        self.version
+                    );
+                }
+                (
+                    207,
+                    format!(
+                        r#"<multistatus xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">{entries}</multistatus>"#
+                    ),
+                )
             }
             "REPORT" => {
                 let resource = |href: &str, data: &str| {
@@ -197,6 +224,9 @@ impl Server {
             omit_etag: false,
             fail_readback: false,
             bump_sibling_timestamps: false,
+            zoho_style_query: false,
+            deleted_get_empty_200: false,
+            deleted_status: 404,
         }));
         let shared = state.clone();
         let task = tokio::spawn(async move {

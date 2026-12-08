@@ -153,11 +153,11 @@ async fn query_window_markers_do_not_change_icloud_events() {
     assert!(
         state.requests[0]
             .body
-            .contains("start=\"20260101T000000Z\"")
+            .contains("start=\"20251231T000000Z\"")
     );
     assert!(
         state.requests[1]
             .body
-            .contains("start=\"19700101T000000Z\"")
+            .contains("start=\"19691231T000000Z\"")
     );
 }

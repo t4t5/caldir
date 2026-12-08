@@ -2,6 +2,7 @@
 //!
 //! webcal subscriptions are readonly, so they only implement "connect" and "list_events"
 
+mod cache;
 mod commands;
 mod constants;
 mod http;

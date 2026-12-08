@@ -1,9 +1,10 @@
 //! CalDAV endpoint discovery (principal + calendar home).
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use http::Uri;
 use libdav::caldav::FindCalendarHomeSet;
 
+use crate::caldav::client::is_trusted_discovered_url;
 use crate::caldav::{
     CalDavClient_, absolute_url, create_caldav_client, find_well_known_context_url,
 };
@@ -31,18 +32,49 @@ pub async fn discover_endpoints(
         && let Ok(Some(context_url)) =
             find_well_known_context_url(base_url, username, password).await
     {
+        ensure!(
+            is_trusted_discovered_url(base_url, &context_url),
+            "Refusing to follow untrusted CalDAV context URL"
+        );
         caldav = create_caldav_client(&context_url, username, password)?;
         principal = find_principal(&caldav).await;
     }
 
-    let principal = principal?.ok_or_else(|| {
+    // If current-user-principal was absent/unsupported, check if the URL directly
+    // exposes calendar-home-set (e.g. a user-supplied principal URL).
+    if !matches!(principal, Ok(Some(_))) {
+        let direct_url = caldav.base_url().to_string();
+        let direct_path = caldav.base_url().path().to_string();
+        if let Ok(home_set) = caldav.request(FindCalendarHomeSet::new(&direct_path)).await
+            && let Some(calendar_home) = home_set.home_sets.into_iter().next()
+        {
+            let calendar_home_url = absolute_url(&caldav, &calendar_home.to_string());
+            ensure!(
+                is_trusted_discovered_url(&direct_url, &calendar_home_url),
+                "Refusing to follow untrusted CalDAV calendar home URL"
+            );
+            return Ok(DiscoveredEndpoints {
+                principal_url: direct_url,
+                calendar_home_url,
+            });
+        }
+    }
+
+    let principal_uri = principal?.ok_or_else(|| {
         anyhow::anyhow!("Authentication failed. Check your username and password.")
     })?;
 
-    let principal_url = absolute_url(&caldav, principal.path());
+    let principal_url = absolute_url(&caldav, &principal_uri.to_string());
+    let client_base = caldav.base_url().to_string();
+    ensure!(
+        is_trusted_discovered_url(&client_base, &principal_url),
+        "Refusing to follow untrusted CalDAV principal URL"
+    );
+    let home_client = create_caldav_client(&principal_url, username, password)?;
+    let home_query_path = principal_uri.path().to_string();
 
-    let home_set_response = caldav
-        .request(FindCalendarHomeSet::new(principal.path()))
+    let home_set_response = home_client
+        .request(FindCalendarHomeSet::new(&home_query_path))
         .await
         .context("Failed to find calendar home set")?;
 
@@ -52,7 +84,11 @@ pub async fn discover_endpoints(
         .next()
         .ok_or_else(|| anyhow::anyhow!("No calendar home set found for this account"))?;
 
-    let calendar_home_url = absolute_url(&caldav, calendar_home.path());
+    let calendar_home_url = absolute_url(&home_client, &calendar_home.to_string());
+    ensure!(
+        is_trusted_discovered_url(&principal_url, &calendar_home_url),
+        "Refusing to follow untrusted CalDAV calendar home URL"
+    );
 
     Ok(DiscoveredEndpoints {
         principal_url,

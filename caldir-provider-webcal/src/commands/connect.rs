@@ -24,8 +24,7 @@ pub async fn handle(cmd: Connect) -> Result<ConnectResponse> {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing 'url' in credentials"))?;
 
-        // Normalize webcal:// to https://
-        let url = raw_url.replacen("webcal://", "https://", 1);
+        let url = http::normalize_feed_url(raw_url)?;
 
         let feed = http::fetch_feed(&url).await?;
 

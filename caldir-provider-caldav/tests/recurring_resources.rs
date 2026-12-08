@@ -642,3 +642,59 @@ async fn resource_with_multiple_uids_does_not_block_other_events() {
         );
     }
 }
+
+#[tokio::test]
+async fn zoho_style_query_omitting_calendar_data_falls_back_to_multiget() {
+    let server = Server::new(Some(calendar(&[component(None)])), false).await;
+    server.state.lock().unwrap().zoho_style_query = true;
+
+    let events = list(&server).await.unwrap();
+    assert_eq!(events, vec![event(None)]);
+
+    let state = server.state.lock().unwrap();
+    let reports: Vec<_> = state
+        .requests
+        .iter()
+        .filter(|r| r.method == "REPORT")
+        .collect();
+    assert_eq!(reports.len(), 2);
+    assert!(reports[0].body.contains("<C:calendar-query"));
+    assert!(reports[1].body.contains("<C:calendar-multiget"));
+    assert!(
+        reports[1]
+            .body
+            .contains("<href>/calendar/series.ics</href>")
+    );
+}
+
+#[tokio::test]
+async fn treats_410_gone_and_empty_200_as_deleted_and_sends_utf8_content_type() {
+    // Empty 200 GET (Zoho) and 410 GET both allow clean create with If-None-Match.
+    for (empty_200, status) in [(true, 404), (false, 410)] {
+        let server = Server::new(None, false).await;
+        {
+            let mut state = server.state.lock().unwrap();
+            state.deleted_get_empty_200 = empty_200;
+            state.deleted_status = status;
+        }
+        let mut standalone = event(None);
+        standalone.recurrence = None;
+        create_event("f", "f", &server.url, standalone.clone())
+            .await
+            .unwrap();
+
+        let state = server.state.lock().unwrap();
+        let put = state.requests.iter().find(|r| r.method == "PUT").unwrap();
+        assert_eq!(
+            put.header("content-type"),
+            Some("text/calendar; charset=utf-8")
+        );
+    }
+
+    // 410 Gone on DELETE is idempotent success.
+    let server = Server::new(Some(calendar(&[component(None)])), false).await;
+    server.state.lock().unwrap().write_status = Some(410);
+    delete_event("f", "f", &server.url, &event(None).event_instance_id())
+        .await
+        .unwrap();
+}
