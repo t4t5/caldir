@@ -1,6 +1,7 @@
 use crate::rpc::{Method, Rpc};
 use crate::{Event, RemoteConfigParams};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct ListEvents {
@@ -13,6 +14,8 @@ pub struct ListEvents {
 impl Rpc for ListEvents {
     const METHOD: Method = Method::ListEvents;
     type Response = Vec<Event>;
+    // Paginates and may back off on rate limits.
+    const TIMEOUT: Duration = Duration::from_secs(2 * 60);
 }
 
 #[cfg(test)]

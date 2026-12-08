@@ -2,12 +2,15 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use caldir_core::provider::ProviderStorage;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::constants::PROVIDER_NAME;
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CachedFeed {
@@ -40,10 +43,24 @@ impl FeedCache {
     pub fn save(&self, url: &str, entry: &CachedFeed) -> std::io::Result<()> {
         fs::create_dir_all(&self.dir)?;
         let path = self.entry_path(url);
-        let tmp = path.with_extension("json.tmp");
+        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = self.dir.join(format!(
+            "{}.{}.{seq}.tmp",
+            cache_key(url),
+            std::process::id()
+        ));
         let bytes = serde_json::to_vec(entry).map_err(std::io::Error::other)?;
         fs::write(&tmp, bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        }
         fs::rename(tmp, path)
+    }
+
+    pub fn remove(&self, url: &str) {
+        let _ = fs::remove_file(self.entry_path(url));
     }
 
     fn entry_path(&self, url: &str) -> PathBuf {

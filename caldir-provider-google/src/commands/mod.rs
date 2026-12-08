@@ -27,6 +27,23 @@ pub(crate) async fn from_google_with_calendar_tz(
     Event::from_google_with_tz(google_event, calendar_tz.as_deref())
 }
 
+/// Convert a PATCH result, falling back to `local` when Google returned a bare
+/// cancelled tombstone (no `start` or `iCalUID`) after a skipped PATCH.
+pub(crate) async fn convert_patched_event(
+    api: &GoogleApi,
+    calendar_id: &str,
+    google_event: google_calendar::types::Event,
+    local: &Event,
+) -> Result<Event> {
+    if google_event.status == "cancelled"
+        && local.status == Status::Cancelled
+        && (google_event.start.is_none() || google_event.i_cal_uid.is_empty())
+    {
+        return Ok(local.clone());
+    }
+    from_google_with_calendar_tz(api, calendar_id, google_event).await
+}
+
 /// Decide whether a PATCH may go ahead when Google reports the event cancelled.
 /// `Ok(true)` means skip the PATCH: both sides already agree it is cancelled.
 /// With `allow_restore`, a cancelled occurrence of a series may be un-cancelled;

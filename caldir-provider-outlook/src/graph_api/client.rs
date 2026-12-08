@@ -16,7 +16,9 @@ use crate::graph_api::types::GraphResponse;
 const GRAPH_BASE_URL: &str = "https://graph.microsoft.com/v1.0";
 const PREFER_TIMEZONE_UTC: &str = "outlook.timezone=\"UTC\"";
 const MAX_RETRIES: u32 = 3;
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+// Per-request cap on retry sleep, so a long rate limit surfaces as an error
+// rather than running into caldir-core's RPC timeout.
+const MAX_RETRY_SLEEP: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RetryMode {
@@ -155,6 +157,7 @@ impl GraphClient {
         mode: RetryMode,
     ) -> Result<reqwest::Response> {
         let mut attempt = 0u32;
+        let mut slept = Duration::ZERO;
 
         loop {
             let mut req = self
@@ -179,13 +182,14 @@ impl GraphClient {
                 return Ok(response);
             }
 
-            let delay = match parse_retry_after(response.headers()) {
-                Some(d) if d > MAX_RETRY_AFTER => return Ok(response),
-                Some(d) => d,
-                None => Duration::from_secs(1 << attempt),
-            };
+            let delay = parse_retry_after(response.headers())
+                .unwrap_or_else(|| Duration::from_secs(1 << attempt));
+            if slept.saturating_add(delay) > MAX_RETRY_SLEEP {
+                return Ok(response);
+            }
 
             attempt += 1;
+            slept += delay;
             tokio::time::sleep(delay).await;
         }
     }
@@ -273,9 +277,7 @@ fn is_deleted_item_error(status: StatusCode, body: &str) -> bool {
         .pointer("/error/message")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    code == "ErrorInvalidIdMalformed"
-        || (code == "ErrorInvalidRequest"
-            && message.to_ascii_lowercase().contains("non-calendar folder"))
+    code == "ErrorInvalidRequest" && message.to_ascii_lowercase().contains("non-calendar folder")
 }
 
 async fn check_status(response: reqwest::Response) -> Result<reqwest::Response> {

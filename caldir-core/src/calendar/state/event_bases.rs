@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, path::Path, time::SystemTime};
 
 use sha2::{Digest, Sha256};
 
@@ -43,8 +43,14 @@ impl EventBases {
         Ok(())
     }
 
+    pub(crate) fn remove(id_str: &str, path: &Path) {
+        let filename = format!("{}.ics", hash_filename(id_str));
+        let _ = std::fs::remove_file(path.join(filename));
+    }
+
     pub(crate) fn load(path: &Path) -> Result<Self, CalendarStateError> {
-        let mut event_bases = HashMap::new();
+        let mut event_bases: HashMap<EventInstanceId, (Option<SystemTime>, String, Event)> =
+            HashMap::new();
 
         if path.is_dir() {
             for entry in std::fs::read_dir(path)? {
@@ -65,13 +71,27 @@ impl EventBases {
                         format!("{}.ics", hash_filename(&event_instance_id.to_string()));
 
                     if filename == expected_filename {
-                        event_bases.insert(event_instance_id, event);
+                        let mtime = entry.metadata().ok().and_then(|m| m.modified().ok());
+                        let filename = filename.to_string();
+                        match event_bases.get(&event_instance_id) {
+                            Some((prev_mtime, prev_name, _))
+                                if (*prev_mtime, prev_name.as_str())
+                                    >= (mtime, filename.as_str()) => {}
+                            _ => {
+                                event_bases.insert(event_instance_id, (mtime, filename, event));
+                            }
+                        }
                     }
                 }
             }
         }
 
-        Ok(Self(event_bases))
+        Ok(Self(
+            event_bases
+                .into_iter()
+                .map(|(id, (_, _, event))| (id, event))
+                .collect(),
+        ))
     }
 }
 

@@ -15,7 +15,9 @@ use url::Url;
 
 const GOOGLE_API_BASE_URL: &str = "https://www.googleapis.com/calendar/v3";
 const MAX_RETRIES: u32 = 3;
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+// Per-request cap on retry sleep, so a long rate limit surfaces as an error
+// rather than running into caldir-core's RPC timeout.
+const MAX_RETRY_SLEEP: Duration = Duration::from_secs(10);
 const MAX_RESULTS: &str = "2500";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,6 +320,7 @@ impl GoogleApi {
         mode: RetryMode,
     ) -> Result<(StatusCode, String)> {
         let mut attempt = 0u32;
+        let mut slept = Duration::ZERO;
 
         loop {
             let mut req = self
@@ -343,13 +346,14 @@ impl GoogleApi {
                 return Ok((status, body));
             }
 
-            let delay = match parse_retry_after(&headers) {
-                Some(d) if d > MAX_RETRY_AFTER => return Ok((status, body)),
-                Some(d) => d,
-                None => self.backoff_base * (1u32 << attempt),
-            };
+            let delay = parse_retry_after(&headers)
+                .unwrap_or_else(|| self.backoff_base * (1u32 << attempt));
+            if slept.saturating_add(delay) > MAX_RETRY_SLEEP {
+                return Ok((status, body));
+            }
 
             attempt += 1;
+            slept += delay;
             tokio::time::sleep(delay).await;
         }
     }

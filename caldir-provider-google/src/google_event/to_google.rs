@@ -392,7 +392,6 @@ fn event_time_to_google_value(time: &EventTime, clear_other: bool) -> Value {
                 json!({
                     "dateTime": dt.to_rfc3339(),
                     "date": Value::Null,
-                    "timeZone": Value::Null,
                 })
             } else {
                 json!({ "dateTime": dt.to_rfc3339() })
@@ -403,7 +402,6 @@ fn event_time_to_google_value(time: &EventTime, clear_other: bool) -> Value {
                 json!({
                     "dateTime": dt.and_utc().to_rfc3339(),
                     "date": Value::Null,
-                    "timeZone": Value::Null,
                 })
             } else {
                 json!({ "dateTime": dt.and_utc().to_rfc3339() })

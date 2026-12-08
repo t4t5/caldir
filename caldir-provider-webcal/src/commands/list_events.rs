@@ -23,27 +23,25 @@ pub async fn handle(cmd: ListEvents) -> Result<Vec<Event>> {
         })
         .unwrap_or_default();
 
-    let (body, feed_last_modified) = match http::fetch_feed_conditional(&url, &validators).await? {
+    let outcome = http::fetch_feed_conditional(&url, &validators).await?;
+    let (body, feed_last_modified, fresh_entry) = match outcome {
         FetchOutcome::NotModified => {
             let entry =
                 cached.ok_or_else(|| anyhow::anyhow!("Received HTTP 304 without a cached feed"))?;
-            (entry.body, entry.last_modified)
+            (entry.body, entry.last_modified, None)
         }
         FetchOutcome::Fresh(feed) => {
-            if let Some(store) = cache.as_ref()
-                && (feed.etag.is_some() || feed.last_modified_header.is_some())
-            {
-                let _ = store.save(
-                    &url,
-                    &CachedFeed {
-                        etag: feed.etag,
-                        last_modified_header: feed.last_modified_header,
-                        last_modified: feed.last_modified,
-                        body: feed.body.clone(),
-                    },
-                );
-            }
-            (feed.body, feed.last_modified)
+            let entry = if feed.etag.is_some() || feed.last_modified_header.is_some() {
+                Some(CachedFeed {
+                    etag: feed.etag,
+                    last_modified_header: feed.last_modified_header,
+                    last_modified: feed.last_modified,
+                    body: feed.body.clone(),
+                })
+            } else {
+                None
+            };
+            (feed.body, feed.last_modified, Some(entry))
         }
     };
 
@@ -64,6 +62,17 @@ pub async fn handle(cmd: ListEvents) -> Result<Vec<Event>> {
             event
         })
         .collect();
+
+    // Update cache only after ICS parsing succeeds so malformed responses can't
+    // poison future 304s, and drop stale validators when the feed stops sending them.
+    if let (Some(store), Some(maybe_entry)) = (cache.as_ref(), fresh_entry) {
+        match maybe_entry {
+            Some(entry) => {
+                let _ = store.save(&url, &entry);
+            }
+            None => store.remove(&url),
+        }
+    }
 
     let from_utc = DateTime::parse_from_rfc3339(&cmd.from).map(|dt| dt.with_timezone(&Utc))?;
 
