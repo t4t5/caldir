@@ -11,8 +11,27 @@ fn unfold(data: &str) -> String {
     icalendar::parser::unfold(&data.replace("\r\n", "\n"))
 }
 
+/// Any other line continues the previous value after a line break its producer failed to escape.
+fn starts_content_line(unfolded: &str) -> bool {
+    let line = unfolded.trim_end_matches(['\r', '\n']);
+    let rest = line.trim_start_matches(|c: char| c.is_alphanumeric() || ".,/_-".contains(c));
+    line.is_empty() || (rest.len() < line.len() && rest.starts_with([';', ':']))
+}
+
+fn join_broken_lines(unfolded: &str) -> String {
+    let mut joined = String::with_capacity(unfolded.len());
+    for line in unfolded.split_inclusive('\n') {
+        if !joined.is_empty() && !starts_content_line(line) {
+            joined.pop();
+            joined.push_str("\\n");
+        }
+        joined.push_str(line);
+    }
+    joined
+}
+
 fn parse_input(data: &str) -> String {
-    unfold(data)
+    join_broken_lines(&unfold(data))
         .split_inclusive('\n')
         .map(normalize_line)
         .collect()
@@ -158,16 +177,25 @@ pub(super) fn parse_listed_events(data: &str) -> Result<Vec<Event>> {
 /// Locate direct children using unfolded content lines and a component stack.
 /// Original bytes remain intact, including parameter quoting and folded lines.
 fn component_spans(data: &str) -> Result<(Vec<std::ops::Range<usize>>, usize)> {
-    let mut lines: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut folded: Vec<std::ops::Range<usize>> = Vec::new();
     let mut offset = 0;
     for line in data.split_inclusive('\n') {
         let end = offset + line.len();
         if line.starts_with([' ', '\t']) {
-            lines.last_mut().context("Orphan folded line")?.end = end;
+            folded.last_mut().context("Orphan folded line")?.end = end;
         } else {
-            lines.push(offset..end);
+            folded.push(offset..end);
         }
         offset = end;
+    }
+    let mut lines: Vec<std::ops::Range<usize>> = Vec::new();
+    for range in folded {
+        match lines.last_mut() {
+            Some(last) if !starts_content_line(&unfold(&data[range.clone()])) => {
+                last.end = range.end
+            }
+            _ => lines.push(range),
+        }
     }
     let mut stack = Vec::new();
     let mut spans = Vec::new();
@@ -594,6 +622,34 @@ mod tests {
                     assert_eq!(remaining, format!("{prefix}{suffix}"));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn unescaped_line_break_continues_value() {
+        // Used to reject the whole VEVENT, failing every sync of the calendar.
+        let master = event("RRULE:FREQ=WEEKLY\r\nX-NOTE:first\n\"second\"\r\nDESCRIPTION:a\nb\r\n");
+        let override_ = event("RECURRENCE-ID:20260928T070000Z\r\n");
+        for newline in ["\r\n", "\n"] {
+            let master = master.replace("\r\n", newline);
+            let data = calendar(&format!("{master}{override_}")).replace("\r\n", newline);
+
+            let events = parse_listed_events(&data).unwrap();
+
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0].x_properties[0].value, "first\\n\"second\"");
+            assert_eq!(events[0].description.as_deref(), Some("a\nb"));
+            let resource = Resource {
+                href: String::new(),
+                etag: None,
+                data,
+            };
+            let Removal::Replace(remaining) =
+                resource.remove(&events[1].event_instance_id()).unwrap()
+            else {
+                panic!("Expected surviving master");
+            };
+            assert_eq!(remaining, calendar(&master).replace("\r\n", newline));
         }
     }
 
