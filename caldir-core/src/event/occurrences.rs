@@ -7,7 +7,7 @@ use crate::Event;
 use crate::event::time::{parse_tzid, resolve_local};
 use crate::event::{EventTime, Recurrence, RecurrenceId, Status};
 
-const MAX_OCCURRENCES: usize = 50_000;
+const MAX_OCCURRENCES: u16 = 50_000;
 const MAX_INTERVAL: u64 = 1_000;
 
 /// Expand a set of events into all occurrences overlapping `[from, to)`.
@@ -63,7 +63,7 @@ pub(crate) fn expand_master(
     to: DateTime<Utc>,
     overrides: &HashMap<RecurrenceId, Event>,
 ) -> Vec<Event> {
-    expand_master_limited(master, from, to, overrides, MAX_OCCURRENCES)
+    expand_master_limited(master, from, to, overrides, usize::from(MAX_OCCURRENCES))
 }
 
 pub(crate) fn has_master_occurrence_in_range(
@@ -113,15 +113,17 @@ fn expand_master_limited(
         (from - span, to)
     };
 
+    // `all()` is the only rrule API that applies `after`/`before`; iterating
+    // the set directly walks from DTSTART and ignores the range.
     let tz: RTz = Utc.into();
-    let iter = rrule_set
+    let dates = rrule_set
         .after(after.with_timezone(&tz))
         .before(before.with_timezone(&tz))
-        .into_iter()
-        .take(MAX_OCCURRENCES);
+        .all(MAX_OCCURRENCES)
+        .dates;
 
     let mut result: Vec<Event> = Vec::new();
-    for occ in iter {
+    for occ in dates {
         let occ_time = occurrence_to_event_time(&occ, &master.start);
         let rid = RecurrenceId::from_event_time(occ_time.clone());
 
@@ -965,6 +967,16 @@ mod tests {
         let result = expand_in_range(vec![master], utc(2026, 1, 1, 0, 0), utc(2028, 1, 1, 0, 0));
 
         assert_eq!(result.len(), 730);
+    }
+
+    #[test]
+    fn expands_long_running_series_from_the_range_not_from_dtstart() {
+        // ~70k hourly occurrences precede the range; counting from DTSTART would exhaust the cap.
+        let master = recurring("Ping", utc(2018, 1, 1, 0, 0), "FREQ=HOURLY");
+        let result = expand_in_range(vec![master], utc(2026, 1, 1, 0, 0), utc(2026, 1, 2, 0, 0));
+
+        assert_eq!(result.len(), 24);
+        assert_eq!(starts_at(&result[0]), utc(2026, 1, 1, 0, 0));
     }
 
     #[test]

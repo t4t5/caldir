@@ -146,7 +146,9 @@ pub fn from_outlook(event: GraphEvent, account_email: &str) -> Result<Event> {
             if b.content_type == "html" {
                 let text = html_to_plaintext(&b.content);
                 if text.is_empty() {
-                    (None, None)
+                    // Image-only bodies have no text but must survive a PATCH.
+                    let html = has_embedded_content(&b.content).then(|| b.content.clone());
+                    (None, html)
                 } else {
                     (Some(text), Some(b.content.clone()))
                 }
@@ -398,7 +400,9 @@ fn recurrence_from_outlook(rec: &PatternedRecurrence, start: &EventTime) -> Resu
             if !days.is_empty() {
                 parts.push(format!("BYDAY={}", days.join(",")));
             }
-            if interval > 1
+            // Without WKST the push defaults to Monday (RFC 5545), so any other
+            // week start must be explicit to round-trip unchanged.
+            if (interval > 1 || !first_day_of_week.eq_ignore_ascii_case("monday"))
                 && let Some(wkst) = outlook_day_to_rrule(first_day_of_week)
             {
                 parts.push(format!("WKST={wkst}"));
@@ -544,6 +548,16 @@ pub(super) fn html_to_plaintext(html: &str) -> String {
         .replace('\u{a0}', " ")
         .trim()
         .to_string()
+}
+
+/// Whether a text-less HTML body still carries something visible, as opposed
+/// to the empty document skeleton Outlook sends for events without a body.
+fn has_embedded_content(html: &str) -> bool {
+    const TAGS: [&str; 9] = [
+        "<img", "<table", "<hr", "<iframe", "<object", "<embed", "<svg", "<video", "<audio",
+    ];
+    let lower = html.to_ascii_lowercase();
+    TAGS.iter().any(|tag| lower.contains(tag))
 }
 
 /// Effectively-no-wrap width for html2text. Calendar bodies are short and
@@ -964,6 +978,39 @@ mod tests {
     }
 
     #[test]
+    fn weekly_first_day_of_week_round_trips_at_interval_1() {
+        for (first_day, rrule) in [
+            ("sunday", "FREQ=WEEKLY;BYDAY=MO;WKST=SU"),
+            ("monday", "FREQ=WEEKLY;BYDAY=MO"),
+        ] {
+            let mut event = minimal_graph_event();
+            event.recurrence = Some(PatternedRecurrence {
+                pattern: RecurrencePattern::Weekly {
+                    interval: 1,
+                    days_of_week: vec!["monday".into()],
+                    first_day_of_week: first_day.into(),
+                },
+                range: RecurrenceRange::NoEnd {
+                    start_date: "2026-05-04".into(),
+                    recurrence_time_zone: None,
+                },
+            });
+
+            let result = from_outlook(event, "me@example.com").unwrap();
+            assert_eq!(result.recurrence.as_ref().unwrap().rrule, rrule);
+
+            let pushed = crate::outlook_event::to_outlook::to_outlook(&result);
+            let Some(RecurrencePattern::Weekly {
+                first_day_of_week, ..
+            }) = pushed.recurrence.map(|r| r.pattern)
+            else {
+                panic!("expected a weekly pattern");
+            };
+            assert_eq!(first_day_of_week, first_day);
+        }
+    }
+
+    #[test]
     fn organizer_response_maps_to_accepted() {
         assert_eq!(
             outlook_to_participation_status("organizer"),
@@ -1083,6 +1130,26 @@ mod tests {
             result.x_properties.iter().all(|p| p.name != "X-ALT-DESC"),
             "no X-ALT-DESC should be set when the HTML body is empty"
         );
+    }
+
+    #[test]
+    fn image_only_html_body_round_trips_through_patch() {
+        let mut event = minimal_graph_event();
+        let html = r#"<html><body><img src="cid:flyer"></body></html>"#;
+        event.body = Some(GraphBody {
+            content: html.to_string(),
+            content_type: "html".to_string(),
+        });
+
+        let result = from_outlook(event, "me@example.com").unwrap();
+        assert!(result.description.is_none());
+        assert_eq!(result.x_property("X-ALT-DESC"), Some(html));
+
+        let body = crate::outlook_event::to_outlook::to_outlook(&result)
+            .body
+            .unwrap();
+        assert_eq!(body.content_type, "html");
+        assert_eq!(body.content, html);
     }
 
     #[test]

@@ -3,6 +3,7 @@ use caldir_core::provider::ProviderStorage;
 use caldir_core::rpc::UpdateEvent;
 use caldir_core::{Event, ParticipationStatus};
 use google_calendar::types::SendUpdates;
+use serde_json::Value;
 
 use crate::app_config::AppConfigStore;
 use crate::commands::invite::patch_invite_personal_fields;
@@ -101,7 +102,8 @@ pub(crate) async fn patch_event_without_attendees(
         return Ok(remote);
     }
 
-    let body = to_google_patch_body(event, remote.reminders.as_ref())?;
+    let mut body = to_google_patch_body(event, remote.reminders.as_ref())?;
+    reconcile_with_remote(&mut body, &remote);
     let send_updates_str = send_updates.to_string();
     let mut query = vec![("conferenceDataVersion", "1")];
     if !send_updates_str.is_empty() {
@@ -111,6 +113,28 @@ pub(crate) async fn patch_event_without_attendees(
     api.patch_event(calendar_id, event_id, &query, &body)
         .await
         .context("failed to update event")
+}
+
+/// Google rejects a sequence below its own. An RDATE-only recurrence has no
+/// local representation, so a missing local recurrence must not clear it.
+fn reconcile_with_remote(body: &mut Value, remote: &google_calendar::types::Event) {
+    let Some(body) = body.as_object_mut() else {
+        return;
+    };
+    if body
+        .get("sequence")
+        .and_then(Value::as_i64)
+        .is_some_and(|seq| seq < remote.sequence)
+    {
+        body.insert("sequence".into(), remote.sequence.into());
+    }
+    let clears_recurrence = body
+        .get("recurrence")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty);
+    if clears_recurrence && !remote.recurrence.iter().any(|l| l.starts_with("RRULE:")) {
+        body.remove("recurrence");
+    }
 }
 
 #[cfg(test)]
@@ -382,5 +406,46 @@ mod tests {
 
         assert_eq!(returned.status, "cancelled");
         assert_eq!(requests.lock().await.len(), 1);
+    }
+
+    async fn patch_body_against(remote: Value) -> Value {
+        let (api, requests) = test_server::spawn(vec![ok(remote), ok(json!({}))]).await;
+        let event = Event::new(
+            "Standup",
+            EventTime::Date(NaiveDate::from_ymd_opt(2026, 7, 10).unwrap()),
+        );
+        patch_event_without_attendees(&api, "primary", "ev1", &event, &SendUpdates::None)
+            .await
+            .unwrap();
+        requests.lock().await[1].body.clone()
+    }
+
+    #[tokio::test]
+    async fn patch_never_lowers_remote_sequence() {
+        let body =
+            patch_body_against(json!({"id": "ev1", "status": "confirmed", "sequence": 3})).await;
+        assert_eq!(body["sequence"], json!(3));
+    }
+
+    #[tokio::test]
+    async fn patch_keeps_rdate_only_recurrence() {
+        let body = patch_body_against(json!({
+            "id": "ev1",
+            "status": "confirmed",
+            "recurrence": ["RDATE;VALUE=DATE:20260710,20260801"],
+        }))
+        .await;
+        assert!(body.get("recurrence").is_none(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn patch_clears_rrule_removed_locally() {
+        let body = patch_body_against(json!({
+            "id": "ev1",
+            "status": "confirmed",
+            "recurrence": ["RRULE:FREQ=WEEKLY"],
+        }))
+        .await;
+        assert_eq!(body["recurrence"], json!([]));
     }
 }
