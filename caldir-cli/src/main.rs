@@ -89,7 +89,7 @@ enum Commands {
         #[arg(short, long)]
         verbose: bool,
 
-        /// Bypass safety checks (e.g. allow deleting all remote events when local is empty)
+        /// Bypass safety checks (e.g. allow creating or deleting many remote events at once)
         #[arg(long)]
         force: bool,
     },
@@ -111,7 +111,7 @@ enum Commands {
         #[arg(short, long)]
         verbose: bool,
 
-        /// Bypass safety checks (e.g. allow deleting many remote events at once)
+        /// Bypass safety checks (e.g. allow creating or deleting many remote events at once)
         #[arg(long)]
         force: bool,
     },

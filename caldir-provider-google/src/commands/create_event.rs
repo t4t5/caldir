@@ -10,7 +10,7 @@ use crate::commands::update_event::patch_organizer_event;
 use crate::constants::PROVIDER_NAME;
 use crate::event_id::override_instance_id;
 use crate::google_event::{FromGoogle, ToGoogle};
-use crate::notifications::{is_organized_by_other, send_updates};
+use crate::notifications::{send_updates, should_import};
 use crate::remote_config::GoogleRemoteConfig;
 use crate::session::SessionStore;
 
@@ -72,13 +72,13 @@ pub async fn handle(cmd: CreateEvent) -> Result<Event> {
     let mut google_event = cmd.event.to_google();
     google_event.id = String::new();
 
-    // Someone else's event (e.g. copied from another calendar): import it as a
-    // private copy so the organizer is kept and no invitations go out.
-    let import = is_organized_by_other(&cmd.event, account_email);
+    // Someone else's event or a past event with attendees: import as a private
+    // copy so the organizer is kept and guests aren't invited or added.
+    let import = should_import(&cmd.event, account_email, calendar_id);
     if import {
         google_event.organizer = cmd.event.organizer.as_ref().map(organizer_to_google);
     }
-    let send_updates = send_updates(&cmd.event, account_email);
+    let send_updates = send_updates(&cmd.event, account_email, calendar_id);
 
     let response = match create(&client, calendar_id, &google_event, import, &send_updates).await {
         Err(error)

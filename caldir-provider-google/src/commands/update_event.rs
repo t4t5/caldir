@@ -68,7 +68,7 @@ pub(crate) async fn patch_organizer_event(
     event: &Event,
     account_email: &str,
 ) -> Result<google_calendar::types::Event> {
-    let send_updates = send_updates(event, account_email);
+    let send_updates = send_updates(event, account_email, calendar_id);
     let patched = patch_event_without_attendees(
         session.access_token(),
         calendar_id,

@@ -4,7 +4,7 @@ use owo_colors::OwoColorize;
 
 use crate::output::diff::{CalendarDiffRender, Render};
 use crate::output::format_error;
-use crate::utils::{allow_mass_delete, connections, count_changes, resolve_sync_range, tui};
+use crate::utils::{allow_push, connections, count_changes, resolve_sync_range, tui};
 
 pub async fn run(
     caldir: &Caldir,
@@ -77,7 +77,7 @@ async fn push_connection(
 
     println!("{}", diff.render_push(verbose, caldir));
 
-    if !allow_mass_delete(&diff, force) {
+    if !allow_push(&diff, force) {
         return;
     }
 

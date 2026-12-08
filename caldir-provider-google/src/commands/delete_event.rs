@@ -32,7 +32,7 @@ pub async fn handle(cmd: DeleteEvent) -> Result<()> {
             calendar_id,
             google_event_id,
             false,
-            send_updates(&cmd.event, account_email),
+            send_updates(&cmd.event, account_email, calendar_id),
         )
         .await
     {
