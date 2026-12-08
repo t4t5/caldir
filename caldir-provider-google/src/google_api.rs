@@ -15,8 +15,8 @@ use url::Url;
 
 const GOOGLE_API_BASE_URL: &str = "https://www.googleapis.com/calendar/v3";
 const MAX_RETRIES: u32 = 3;
-// Keep total retry sleep below caldir-core's 15s default RPC timeout so a
-// rate-limit response is surfaced cleanly instead of killing the subprocess.
+// Per-request cap on retry sleep, so a long rate limit surfaces as an error
+// rather than running into caldir-core's RPC timeout.
 const MAX_RETRY_SLEEP: Duration = Duration::from_secs(10);
 const MAX_RESULTS: &str = "2500";
 
