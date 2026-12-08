@@ -19,10 +19,12 @@ enum LineState {
 }
 
 fn advance_line_state(mut state: LineState, line: &str) -> LineState {
+    let mut prev = None;
     for ch in line.chars() {
         match state {
+            // A quote only opens a parameter value; elsewhere it's literal, as icalendar reads it.
             LineState::Header => match ch {
-                '"' => state = LineState::QuotedParam,
+                '"' if matches!(prev, Some('=' | ',')) => state = LineState::QuotedParam,
                 ':' => return LineState::Value,
                 _ => {}
             },
@@ -33,6 +35,7 @@ fn advance_line_state(mut state: LineState, line: &str) -> LineState {
             }
             LineState::Value => return LineState::Value,
         }
+        prev = Some(ch);
     }
     state
 }
@@ -682,7 +685,9 @@ mod tests {
             "RRULE:FREQ=WEEKLY\r\n\
              X-NOTE:first\n\"second\"\r\n\
              X-LOC;VALUE=URI;X-ADDRESS=\"Terminal 2\nGate: G14\n\nEND:VEVENT\":geo:48.353,11.786\r\n\
-             DESCRIPTION:a\n\nb\r\n",
+             DESCRIPTION:a\n\nb\r\n\
+             ATTENDEE;CN=O\"Brien:mailto:a@b\r\n\
+             SUMMARY:Flight\r\n",
         );
         let override_ = event("RECURRENCE-ID:20260928T070000Z\r\n");
         for newline in ["\r\n", "\n"] {
@@ -709,6 +714,7 @@ mod tests {
                 "Terminal 2\\nGate: G14\\n\\nEND:VEVENT".to_string()
             )));
             assert_eq!(events[0].description.as_deref(), Some("a\n\nb"));
+            assert_eq!(events[0].summary.as_deref(), Some("Flight"));
             let resource = Resource {
                 href: String::new(),
                 etag: None,
