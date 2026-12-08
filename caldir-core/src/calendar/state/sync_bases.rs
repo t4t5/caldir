@@ -1,5 +1,5 @@
 use crate::{Event, event::EventInstanceId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::error::CalendarStateError;
@@ -52,15 +52,36 @@ impl SyncBases {
     ) -> Result<(), CalendarStateError> {
         let events: Vec<Event> = events.into_iter().collect();
 
+        let mut superseded_id_strings = Vec::new();
+        let new_id_strings: HashSet<String> = events
+            .iter()
+            .map(|event| event.event_instance_id().to_string())
+            .collect();
+
         for event in &events {
-            self.insert_event_base(event.event_instance_id(), event.clone());
+            let id = event.event_instance_id();
+            let new_id_str = id.to_string();
+            if let Some(Some(prev)) = self.0.get(&id) {
+                let prev_id_str = prev.event_instance_id().to_string();
+                if prev_id_str != new_id_str && !new_id_strings.contains(&prev_id_str) {
+                    superseded_id_strings.push(prev_id_str);
+                }
+            }
+            self.insert_event_base(id, event.clone());
         }
 
         // Keep writing the legacy format for clients using an older caldir-core.
         KnownEventIds::write_from(self.0.keys(), &state_dir.join(KNOWN_IDS_FILE_NAME))?;
 
         // New format with event bases:
-        EventBases::write_from(events.iter(), &state_dir.join(EVENT_BASES_DIR_NAME))?;
+        let bases_dir = state_dir.join(EVENT_BASES_DIR_NAME);
+        EventBases::write_from(events.iter(), &bases_dir)?;
+
+        // Clean up superseded base files whose RECURRENCE-ID formatting changed
+        // (e.g. UTC -> zoned or canonicalized IANA alias) so load can't collide.
+        for old_id_str in superseded_id_strings {
+            EventBases::remove(&old_id_str, &bases_dir);
+        }
 
         Ok(())
     }
@@ -154,6 +175,55 @@ mod tests {
         assert_eq!(
             loaded.get(&event_b.event_instance_id()),
             Some(&Some(Box::new(event_b)))
+        );
+    }
+
+    #[test]
+    fn record_removes_superseded_base_when_recurrence_id_format_changes() {
+        use crate::{EventTime, RecurrenceId};
+        use chrono::{NaiveDate, TimeZone, Utc};
+
+        let state_dir = tempfile::TempDir::new().unwrap();
+
+        let mut old_override = test_event();
+        old_override.recurrence_id = Some(RecurrenceId::from_event_time(EventTime::DateTimeUtc(
+            Utc.with_ymd_and_hms(2026, 7, 14, 17, 0, 0).unwrap(),
+        )));
+
+        let mut new_override = old_override.clone();
+        new_override.summary = Some("Moved".to_string());
+        new_override.recurrence_id =
+            Some(RecurrenceId::from_event_time(EventTime::DateTimeZoned {
+                datetime: NaiveDate::from_ymd_opt(2026, 7, 14)
+                    .unwrap()
+                    .and_hms_opt(19, 0, 0)
+                    .unwrap(),
+                tzid: "Europe/Stockholm".to_string(),
+            }));
+
+        assert_eq!(
+            old_override.event_instance_id(),
+            new_override.event_instance_id()
+        );
+        assert_ne!(
+            old_override.event_instance_id().to_string(),
+            new_override.event_instance_id().to_string()
+        );
+
+        let mut sync_bases = SyncBases::new();
+        sync_bases.record([old_override], state_dir.path()).unwrap();
+        sync_bases
+            .record([new_override.clone()], state_dir.path())
+            .unwrap();
+
+        let bases_dir = state_dir.path().join(EVENT_BASES_DIR_NAME);
+        let file_count = std::fs::read_dir(&bases_dir).unwrap().count();
+        assert_eq!(file_count, 1);
+
+        let loaded = SyncBases::load_from_state_dir(state_dir.path()).unwrap();
+        assert_eq!(
+            loaded.get(&new_override.event_instance_id()),
+            Some(&Some(Box::new(new_override)))
         );
     }
 }

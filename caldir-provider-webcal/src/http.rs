@@ -34,9 +34,15 @@ pub enum FetchOutcome {
 /// and validate that the resulting scheme is HTTP(S).
 pub fn normalize_feed_url(raw_url: &str) -> Result<String> {
     let trimmed = raw_url.trim();
-    let rewritten = if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("webcal://") {
+    let rewritten = if trimmed
+        .get(..9)
+        .is_some_and(|p| p.eq_ignore_ascii_case("webcal://"))
+    {
         format!("https://{}", &trimmed[9..])
-    } else if trimmed.len() >= 10 && trimmed[..10].eq_ignore_ascii_case("webcals://") {
+    } else if trimmed
+        .get(..10)
+        .is_some_and(|p| p.eq_ignore_ascii_case("webcals://"))
+    {
         format!("https://{}", &trimmed[10..])
     } else {
         trimmed.to_string()
@@ -181,6 +187,13 @@ mod tests {
             normalize_feed_url("  http://example.com/cal.ics  ").unwrap(),
             "http://example.com/cal.ics"
         );
+    }
+
+    #[test]
+    fn handles_non_ascii_idn_feed_urls_without_panicking() {
+        assert!(normalize_feed_url("https://ö.de/cal.ics").is_ok());
+        assert!(normalize_feed_url("https://bücher.example/cal.ics").is_ok());
+        assert!(normalize_feed_url("http://büro.de/cal.ics").is_ok());
     }
 
     #[test]

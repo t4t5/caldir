@@ -1,13 +1,13 @@
 use anyhow::{Context, Result};
 use caldir_core::provider::ProviderStorage;
 use caldir_core::rpc::UpdateEvent;
-use caldir_core::{Event, ParticipationStatus};
+use caldir_core::{Event, ParticipationStatus, Status};
 use google_calendar::types::SendUpdates;
 use serde_json::Value;
 
 use crate::app_config::AppConfigStore;
 use crate::commands::invite::patch_invite_personal_fields;
-use crate::commands::{from_google_with_calendar_tz, skip_patch_for_cancelled};
+use crate::commands::{convert_patched_event, skip_patch_for_cancelled};
 use crate::constants::PROVIDER_NAME;
 use crate::event_id::google_api_id;
 use crate::google_api::GoogleApi;
@@ -56,7 +56,7 @@ pub async fn handle(cmd: UpdateEvent) -> Result<Event> {
         .await?
     };
 
-    from_google_with_calendar_tz(&api, calendar_id, google_event).await
+    convert_patched_event(&api, calendar_id, google_event, &cmd.event).await
 }
 
 /// Patch an organized event, then push our own response if it didn't stick.
@@ -70,6 +70,10 @@ pub(crate) async fn patch_organizer_event(
     let send_updates = send_updates(event, account_email, calendar_id);
     let patched =
         patch_event_without_attendees(api, calendar_id, event_id, event, &send_updates).await?;
+
+    if patched.status == "cancelled" && event.status == Status::Cancelled {
+        return Ok(patched);
+    }
 
     let wanted = match event.attendee_status(account_email) {
         Some(status) if status != ParticipationStatus::NeedsAction => status,
@@ -103,7 +107,7 @@ pub(crate) async fn patch_event_without_attendees(
     }
 
     let mut body = to_google_patch_body(event, remote.reminders.as_ref())?;
-    reconcile_with_remote(&mut body, &remote);
+    reconcile_with_remote(&mut body, &remote, event);
     let send_updates_str = send_updates.to_string();
     let mut query = vec![("conferenceDataVersion", "1")];
     if !send_updates_str.is_empty() {
@@ -115,12 +119,32 @@ pub(crate) async fn patch_event_without_attendees(
         .context("failed to update event")
 }
 
-/// Google rejects a sequence below its own. An RDATE-only recurrence has no
-/// local representation, so a missing local recurrence must not clear it.
-fn reconcile_with_remote(body: &mut Value, remote: &google_calendar::types::Event) {
+/// Reconcile a PATCH payload with the live remote event:
+/// - keep `sequence >= remote.sequence` (Google rejects lower values)
+/// - restrict birthday events even when local `.ics` lacks `X-GOOGLE-EVENT-TYPE`
+/// - omit `null` clears for fields already empty on remote (avoids 400s on restricted event types)
+/// - keep RDATE-only recurrence that has no local representation
+/// - omit `conferenceData` when the video URI is unchanged (preserves phone/PIN entry points)
+fn reconcile_with_remote(body: &mut Value, remote: &google_calendar::types::Event, local: &Event) {
     let Some(body) = body.as_object_mut() else {
         return;
     };
+
+    if remote.event_type == "birthday" {
+        body.retain(|key, _| matches!(key.as_str(), "summary" | "colorId" | "reminders"));
+    }
+
+    for (key, remote_empty) in [
+        ("summary", remote.summary.is_empty()),
+        ("description", remote.description.is_empty()),
+        ("location", remote.location.is_empty()),
+        ("colorId", remote.color_id.is_empty()),
+    ] {
+        if remote_empty && body.get(key) == Some(&Value::Null) {
+            body.remove(key);
+        }
+    }
+
     if body
         .get("sequence")
         .and_then(Value::as_i64)
@@ -128,12 +152,30 @@ fn reconcile_with_remote(body: &mut Value, remote: &google_calendar::types::Even
     {
         body.insert("sequence".into(), remote.sequence.into());
     }
+
     let clears_recurrence = body
         .get("recurrence")
         .and_then(Value::as_array)
         .is_some_and(Vec::is_empty);
     if clears_recurrence && !remote.recurrence.iter().any(|l| l.starts_with("RRULE:")) {
         body.remove("recurrence");
+    }
+
+    if body.contains_key("conferenceData") {
+        let local_uri = local.x_property("X-GOOGLE-CONFERENCE");
+        let remote_uri = remote
+            .conference_data
+            .as_ref()
+            .and_then(|cd| {
+                cd.entry_points
+                    .iter()
+                    .find(|ep| ep.entry_point_type == "video" && !ep.uri.is_empty())
+                    .map(|ep| ep.uri.as_str())
+            })
+            .or_else(|| (!remote.hangout_link.is_empty()).then_some(remote.hangout_link.as_str()));
+        if local_uri.is_some() && local_uri == remote_uri {
+            body.remove("conferenceData");
+        }
     }
 }
 
@@ -399,13 +441,18 @@ mod tests {
         );
         event.status = caldir_core::Status::Cancelled;
 
-        let returned =
-            patch_event_without_attendees(&api, "primary", "ev1", &event, &SendUpdates::None)
-                .await
-                .unwrap();
+        let returned = patch_organizer_event(&api, "primary", "ev1", &event, "me@example.com")
+            .await
+            .unwrap();
 
         assert_eq!(returned.status, "cancelled");
         assert_eq!(requests.lock().await.len(), 1);
+
+        let converted = convert_patched_event(&api, "primary", returned, &event)
+            .await
+            .unwrap();
+        assert_eq!(converted.uid, event.uid);
+        assert_eq!(converted.status, caldir_core::Status::Cancelled);
     }
 
     async fn patch_body_against(remote: Value) -> Value {
@@ -447,5 +494,72 @@ mod tests {
         }))
         .await;
         assert_eq!(body["recurrence"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn patch_omits_null_for_already_empty_remote_fields() {
+        let body = patch_body_against(json!({
+            "id": "ev1",
+            "status": "confirmed",
+            "description": "old notes",
+        }))
+        .await;
+        assert_eq!(body["description"], Value::Null);
+        assert!(body.get("location").is_none(), "{body}");
+        assert!(body.get("colorId").is_none(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn patch_restricts_remote_birthday_even_without_local_x_property() {
+        let body = patch_body_against(json!({
+            "id": "ev1",
+            "status": "confirmed",
+            "eventType": "birthday",
+        }))
+        .await;
+        assert!(body.get("start").is_none(), "{body}");
+        assert!(body.get("location").is_none(), "{body}");
+        assert_eq!(body["summary"], json!("Standup"));
+    }
+
+    #[tokio::test]
+    async fn patch_omits_unchanged_conference_data() {
+        let remote = json!({
+            "id": "ev1",
+            "status": "confirmed",
+            "hangoutLink": "https://meet.google.com/abc-defg-hij",
+        });
+        let (api, requests) = test_server::spawn(vec![ok(remote), ok(json!({}))]).await;
+        let mut event = Event::new(
+            "Standup",
+            EventTime::Date(NaiveDate::from_ymd_opt(2026, 7, 10).unwrap()),
+        );
+        event.x_properties.push(XProperty::new(
+            "X-GOOGLE-CONFERENCE",
+            "https://meet.google.com/abc-defg-hij",
+        ));
+
+        patch_event_without_attendees(&api, "primary", "ev1", &event, &SendUpdates::None)
+            .await
+            .unwrap();
+        let body = &requests.lock().await[1].body;
+        assert!(body.get("conferenceData").is_none(), "{body}");
+    }
+
+    #[test]
+    fn utc_timed_patch_does_not_null_timezone() {
+        let mut event = Event::new(
+            "Standup",
+            EventTime::DateTimeUtc(Utc.with_ymd_and_hms(2026, 7, 10, 9, 0, 0).unwrap()),
+        );
+        event.end = Some(EventTime::DateTimeUtc(
+            Utc.with_ymd_and_hms(2026, 7, 10, 9, 30, 0).unwrap(),
+        ));
+        let body = patch_body_without_attendees(&event).unwrap();
+        for key in ["start", "end"] {
+            let time = body[key].as_object().unwrap();
+            assert_eq!(time.get("date"), Some(&Value::Null));
+            assert!(time.get("timeZone").is_none(), "{key}: {time:?}");
+        }
     }
 }

@@ -266,7 +266,6 @@ dependencies = [
  "caldir-core",
  "chrono",
  "google-calendar",
- "open",
  "reqwest",
  "serde",
  "serde_json",

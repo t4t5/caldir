@@ -6,9 +6,9 @@ use google_calendar::types::SendUpdates;
 use serde_json::Value;
 
 use crate::app_config::AppConfigStore;
-use crate::commands::from_google_with_calendar_tz;
 use crate::commands::invite::patch_invite_personal_fields;
 use crate::commands::update_event::patch_organizer_event;
+use crate::commands::{convert_patched_event, from_google_with_calendar_tz};
 use crate::constants::PROVIDER_NAME;
 use crate::event_id::override_instance_id;
 use crate::google_api::{GoogleApi, GoogleHttpError};
@@ -53,7 +53,7 @@ pub async fn handle(cmd: CreateEvent) -> Result<Event> {
                 })?
         };
 
-        return from_google_with_calendar_tz(&api, calendar_id, google_event).await;
+        return convert_patched_event(&api, calendar_id, google_event, &cmd.event).await;
     }
 
     // Someone else's event or a past event with attendees: import as a private
@@ -101,9 +101,9 @@ async fn create(
 }
 
 fn is_conference_data_error(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<GoogleHttpError>()
-        .is_some_and(|http| http.body.to_ascii_lowercase().contains("conference"))
+    error.downcast_ref::<GoogleHttpError>().is_some_and(|http| {
+        http.status.is_client_error() && http.body.to_ascii_lowercase().contains("conference")
+    })
 }
 
 #[cfg(test)]

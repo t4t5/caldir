@@ -434,13 +434,29 @@ fn recurrence_from_outlook(rec: &PatternedRecurrence, start: &EventTime) -> Resu
         _ => {}
     }
 
-    if let RecurrencePattern::AbsoluteMonthly { day_of_month, .. }
-    | RecurrencePattern::AbsoluteYearly { day_of_month, .. } = &rec.pattern
-        && *day_of_month > 0
+    let day_and_min = match &rec.pattern {
+        RecurrencePattern::AbsoluteMonthly { day_of_month, .. } => Some((*day_of_month, 28)),
+        RecurrencePattern::AbsoluteYearly {
+            day_of_month,
+            month,
+            ..
+        } => {
+            let min_days = match *month {
+                2 => 28,
+                4 | 6 | 9 | 11 => 30,
+                _ => 31,
+            };
+            Some((*day_of_month, min_days))
+        }
+        _ => None,
+    };
+
+    if let Some((day_of_month, min_days)) = day_and_min
+        && day_of_month > 0
     {
-        if *day_of_month > 28 {
-            // Outlook clamps day 29-31 to the month's last day instead of skipping short months.
-            let days: Vec<String> = (28..=(*day_of_month).min(31))
+        if day_of_month > min_days {
+            // Outlook clamps overflow days to the month's last day instead of skipping short months.
+            let days: Vec<String> = (min_days..=day_of_month.min(31))
                 .map(|d| d.to_string())
                 .collect();
             parts.push(format!("BYMONTHDAY={}", days.join(",")));
@@ -1008,6 +1024,45 @@ mod tests {
             };
             assert_eq!(first_day_of_week, first_day);
         }
+    }
+
+    #[test]
+    fn absolute_yearly_only_clamps_months_shorter_than_day() {
+        let mut nye = minimal_graph_event();
+        nye.recurrence = Some(PatternedRecurrence {
+            pattern: RecurrencePattern::AbsoluteYearly {
+                interval: 1,
+                day_of_month: 31,
+                month: 12,
+            },
+            range: RecurrenceRange::NoEnd {
+                start_date: "2026-12-31".into(),
+                recurrence_time_zone: None,
+            },
+        });
+        let nye_event = from_outlook(nye, "me@example.com").unwrap();
+        assert_eq!(
+            nye_event.recurrence.unwrap().rrule,
+            "FREQ=YEARLY;BYMONTHDAY=31;BYMONTH=12"
+        );
+
+        let mut leap = minimal_graph_event();
+        leap.recurrence = Some(PatternedRecurrence {
+            pattern: RecurrencePattern::AbsoluteYearly {
+                interval: 1,
+                day_of_month: 29,
+                month: 2,
+            },
+            range: RecurrenceRange::NoEnd {
+                start_date: "2028-02-29".into(),
+                recurrence_time_zone: None,
+            },
+        });
+        let leap_event = from_outlook(leap, "me@example.com").unwrap();
+        assert_eq!(
+            leap_event.recurrence.unwrap().rrule,
+            "FREQ=YEARLY;BYMONTHDAY=28,29;BYSETPOS=-1;BYMONTH=2"
+        );
     }
 
     #[test]
