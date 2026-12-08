@@ -11,6 +11,42 @@ fn unfold(data: &str) -> String {
     icalendar::parser::unfold(&data.replace("\r\n", "\n"))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineState {
+    Header,
+    QuotedParam,
+    Value,
+}
+
+fn advance_line_state(mut state: LineState, line: &str) -> LineState {
+    for ch in line.chars() {
+        match state {
+            LineState::Header => match ch {
+                '"' => state = LineState::QuotedParam,
+                ':' => return LineState::Value,
+                _ => {}
+            },
+            LineState::QuotedParam => {
+                if ch == '"' {
+                    state = LineState::Header;
+                }
+            }
+            LineState::Value => return LineState::Value,
+        }
+    }
+    state
+}
+
+fn next_line_state(state: LineState, line: &str, continues: bool) -> LineState {
+    if continues {
+        advance_line_state(state, line)
+    } else if line.trim_end_matches(['\r', '\n']).is_empty() {
+        LineState::Value
+    } else {
+        advance_line_state(LineState::Header, line)
+    }
+}
+
 /// Any other line continues the previous value after a line break its producer failed to escape.
 fn starts_content_line(unfolded: &str) -> bool {
     let line = unfolded.trim_end_matches(['\r', '\n']);
@@ -20,11 +56,21 @@ fn starts_content_line(unfolded: &str) -> bool {
 
 fn join_broken_lines(unfolded: &str) -> String {
     let mut joined = String::with_capacity(unfolded.len());
+    let mut state = LineState::Value;
     for line in unfolded.split_inclusive('\n') {
-        if !joined.is_empty() && !starts_content_line(line) {
-            joined.pop();
-            joined.push_str("\\n");
+        let continues =
+            !joined.is_empty() && (state == LineState::QuotedParam || !starts_content_line(line));
+        if continues {
+            let mut breaks = 0;
+            while joined.ends_with('\n') {
+                joined.pop();
+                breaks += 1;
+            }
+            for _ in 0..breaks {
+                joined.push_str("\\n");
+            }
         }
+        state = next_line_state(state, line, continues);
         joined.push_str(line);
     }
     joined
@@ -189,13 +235,17 @@ fn component_spans(data: &str) -> Result<(Vec<std::ops::Range<usize>>, usize)> {
         offset = end;
     }
     let mut lines: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut state = LineState::Value;
     for range in folded {
-        match lines.last_mut() {
-            Some(last) if !starts_content_line(&unfold(&data[range.clone()])) => {
-                last.end = range.end
-            }
-            _ => lines.push(range),
+        let unfolded = unfold(&data[range.clone()]);
+        let continues = !lines.is_empty()
+            && (state == LineState::QuotedParam || !starts_content_line(&unfolded));
+        if continues {
+            lines.last_mut().unwrap().end = range.end;
+        } else {
+            lines.push(range);
         }
+        state = next_line_state(state, &unfolded, continues);
     }
     let mut stack = Vec::new();
     let mut spans = Vec::new();
@@ -628,7 +678,12 @@ mod tests {
     #[test]
     fn unescaped_line_break_continues_value() {
         // Used to reject the whole VEVENT, failing every sync of the calendar.
-        let master = event("RRULE:FREQ=WEEKLY\r\nX-NOTE:first\n\"second\"\r\nDESCRIPTION:a\nb\r\n");
+        let master = event(
+            "RRULE:FREQ=WEEKLY\r\n\
+             X-NOTE:first\n\"second\"\r\n\
+             X-LOC;VALUE=URI;X-ADDRESS=\"Terminal 2\nGate: G14\n\nEND:VEVENT\":geo:48.353,11.786\r\n\
+             DESCRIPTION:a\n\nb\r\n",
+        );
         let override_ = event("RECURRENCE-ID:20260928T070000Z\r\n");
         for newline in ["\r\n", "\n"] {
             let master = master.replace("\r\n", newline);
@@ -637,8 +692,23 @@ mod tests {
             let events = parse_listed_events(&data).unwrap();
 
             assert_eq!(events.len(), 2);
-            assert_eq!(events[0].x_properties[0].value, "first\\n\"second\"");
-            assert_eq!(events[0].description.as_deref(), Some("a\nb"));
+            let note = events[0]
+                .x_properties
+                .iter()
+                .find(|p| p.name == "X-NOTE")
+                .unwrap();
+            assert_eq!(note.value, "first\\n\"second\"");
+            let loc = events[0]
+                .x_properties
+                .iter()
+                .find(|p| p.name == "X-LOC")
+                .unwrap();
+            assert_eq!(loc.value, "geo:48.353,11.786");
+            assert!(loc.params.contains(&(
+                "X-ADDRESS".to_string(),
+                "Terminal 2\\nGate: G14\\n\\nEND:VEVENT".to_string()
+            )));
+            assert_eq!(events[0].description.as_deref(), Some("a\n\nb"));
             let resource = Resource {
                 href: String::new(),
                 etag: None,
