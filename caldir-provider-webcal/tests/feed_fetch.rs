@@ -4,6 +4,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+use caldir_core::Event;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -43,6 +44,18 @@ async fn rpc(storage: &std::path::Path, request: serde_json::Value) -> serde_jso
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// Parse the provider's ICS output back into events. Comparing the raw strings
+/// is flaky because serializing stamps a fresh DTSTAMP, which isn't part of `Event`,
+/// so two runs that straddle a second boundary will differ in that line.
+fn parse_events(data: &serde_json::Value) -> Vec<Event> {
+    data.as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|ics| Event::from_ics_str(ics.as_str().unwrap()).unwrap())
+        .map(Result::unwrap)
+        .collect()
 }
 
 #[tokio::test]
@@ -113,7 +126,16 @@ async fn conditional_get_reuses_cached_feed_on_304() {
     assert_eq!(first["status"], "success", "{first}");
     let second = rpc(&storage, request).await;
     assert_eq!(second["status"], "success", "{second}");
-    assert_eq!(first["data"], second["data"]);
+    let first_events = parse_events(&first["data"]);
+    let second_events = parse_events(&second["data"]);
+    assert_eq!(first_events, second_events);
+    // `Event` equality ignores the LAST-MODIFIED field, so we explicitly
+    // check that the cached feed's value survives the 304 as well.
+    assert!(first_events[0].last_modified.is_some());
+    assert_eq!(
+        first_events[0].last_modified,
+        second_events[0].last_modified
+    );
     assert_eq!(second["data"].as_array().unwrap().len(), 1);
     assert_eq!(hits.load(Ordering::SeqCst), 2);
     assert_eq!(saw_accept.load(Ordering::SeqCst), 2);
