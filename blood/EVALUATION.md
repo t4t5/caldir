@@ -1,23 +1,43 @@
 # Should Caldir move to Blood?
 
-**Keep the production CLI, core and providers in Rust.** The read-only Linux experiment and two standalone Blood libraries are ready for fixture-based evaluation. Blood made isolated tests faster to iterate on and processed large synthetic feeds much faster. With the same local provider, the median preview saving was 0.41 ms. That is too small to justify taking on a calendar parser, recurrence engine and new distribution toolchain for the whole product.
+**Keep the Rust production release and continue evaluating the Blood CLI with the existing provider protocol.** Blood now handles local files, sync history and bidirectional changes in disposable calendars. It can alternate with the Rust CLI on the same fixture. On this machine Blood was quicker for steady-state operations and Rust was quicker for the initial pull. The differences are small compared with the remaining uncertainty about calendar semantics, recovery and platform support.
 
-The strongest lead is the difference between parsing one large VCALENDAR and parsing individual documents. Profile Rust’s multi-event path before attributing this to the language. Keep the differential runner to check any optimization. Reconsider a migration if equivalent event semantics and the full release matrix pass and representative end-to-end workloads still show a material gain.
+## Writable sync
+
+[`bash blood/demo.sh`](demo.sh) runs Blood against the Rust fixture provider. The [integration suite](sync_tests.py) checks disk state across separate invocations. In one test Blood pulls an event, Rust pushes a local edit with an artificially old mtime, and Blood pulls a remote edit despite a newer local mtime. Both sides use the shared base to choose the changed version. A final remote deletion removes the local file and retains the known ID.
+
+The suite also covers assigned UIDs, repeated X-properties, privacy inheritance, legacy IDs, cancelled overrides, read-only calendars, dry runs, bulk guards, busy locks and concurrent edits. A provider rejection allows later changes to proceed. A lost or malformed response leaves a pending record and blocks further writes until reconciliation. These tests use local processes and disposable provider storage. The Rust provider binaries for real services have not been exercised with Blood.
+
+### Release CLI timings
+
+`bash blood/bench.sh --sync` measured fresh CLI processes on hal-1 against the same release Rust fixture provider. Each trial populated a new temporary directory on the worktree filesystem, pulled it, checked idle status, pushed one edit, pulled one edit and verified convergence. The harness alternated engine order, discarded one warm-up per engine and took the median of seven trials. Times are milliseconds, including subprocess and filesystem work.
+
+| Events | CLI | Initial pull | Idle status | Push one | Pull one |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 100 | Rust | 6.48 | 6.70 | 7.95 | 6.52 |
+| 100 | Blood | 7.26 | 3.79 | 7.26 | 4.84 |
+| 1,000 | Rust | 42.05 | 42.15 | 47.36 | 38.94 |
+| 1,000 | Blood | 56.14 | 27.76 | 40.90 | 28.71 |
+
+The first Blood implementation took 872.69 ms to pull 1,000 events. Its default write flushed each base file and its parent directory. Matching Rust’s atomic replacement of individual bases dropped that to 56.14 ms. Each base is staged with owner-only permissions. The pending push record still uses a durable write. A whole batch has no power-loss atomicity guarantee.
+
+These trials use simple timed events, local storage and no network. Rust handles global configuration and human-readable output. Blood takes an explicit directory, prints JSON and checks for concurrent file edits. The results measure those implementations as shipped in this experiment. They do not establish a language-wide speed advantage.
 
 ## What ran
 
-The [commands](README.md) use fixtures on hal-1, an AMD Ryzen 9 9955HX Linux host with 32 logical CPUs. The toolchains were Blood 0.0.24, Clang 21 and Rust 1.97.0. The Blood compiler archive is checksum-pinned. The official `time` dependency is locked by commit and content hash. The Nix package set comes from the host. The Rust reference program is an isolated Cargo workspace with a separate lockfile. No credential store, network calendar or production sync was used.
+The [commands](README.md) use fixtures on hal-1, an AMD Ryzen 9 9955HX Linux host with 32 logical CPUs. The toolchains were Blood 0.0.24, Clang 21 and Rust 1.97.0. The Blood compiler archive is checksum-pinned. The official `time` and `toml` dependencies are locked by commit and content hash. The Nix package set comes from the host. The Rust reference program is an isolated Cargo workspace with a separate lockfile. No credential store, network calendar or production sync was used.
 
 | Check | Outcome |
 | --- | --- |
 | Rust workspace | `just check` and `just test` passed with 1,027 tests passing. Local loopback was needed for workspace tests. |
 | Blood workspace | Zero lint findings, 22 VM tests, 19 native tests and 512 seeds for each of three Tape properties |
+| Disk and provider sync | 17 integration cases per Blood build including Rust interoperation |
 | Normalized diff | Rust’s CalendarDiff suite ran against both Blood builds. The adapter supplies normalized identities, equivalence and window membership. |
 | Recurrence matrix | 160 cases from two windows, eight master states and ten override states, plus 128 seeded samples |
 | Raw inputs | 79 distinct snapshots and 3,660 daily windows over ten recurrence patterns in leap year 2024 matched Rust |
 | Histories | 256 seeds × 36 rounds produced identical ordered plans and simulated states. Every history reached an empty diff. |
 | Rejection | Eight malformed documents and 14 invalid snapshot batches failed without partial output. Provider exit, missing executable, malformed JSON, error envelope, missing data, invalid ICS and timeout were exercised. |
-| Packaging | Both library archives passed isolated checks, VM and native tests and a separate consumer build. Both Linux binaries matched the native fixture and snapshot output. |
+| Packaging | Both library archives passed isolated checks, VM and native tests and a separate consumer build. Both Linux binaries matched the native fixture and snapshot output and passed import and push checks using an echo provider. |
 
 ## Findings from raw data
 
@@ -37,7 +57,9 @@ Rust proptest 1.11 reduced the same missing cancellation to the same three zero 
 
 The native simulation uses two independent states with identical seeded edits, deletions, conflicts, visibility changes, cancellations, dormant windows and partial application budgets. A shared Python model applies both plans and checks state after each round, then allows four uninterrupted rounds. It checks convergence under this model. Actual sync-base migration, filesystem interruption and provider writes remain untested in Blood.
 
-## Performance
+## Earlier read-only benchmarks
+
+The following parser, preview and edit timings predate writable sync. The original preview binary sizes and build times apply to that version only.
 
 The following values are fresh-process median and p95 in milliseconds. Peak resident memory in KiB comes from a separate GNU time run. Each size used one warmup followed by eleven alternating trials, so p95 is the slowest sample. Preview used 51 measured trials. Startup includes parsing an empty calendar. Files mode reads NUL-separated documents from one input stream and excludes directory I/O. The query uses one UTC day and short daily series, half ending before the window. The harness checks result counts on every timed run.
 
@@ -63,6 +85,6 @@ With fresh local build directories, cached dependencies and the installed standa
 
 ## Release boundary
 
-The x86-64 musl archive ran natively. The ARM64 musl archive ran under QEMU. Both are statically linked and still require system zoneinfo for named zones. ARM64 macOS cross-linked to a Mach-O executable but has no runtime result. Intel macOS stopped at the missing Apple codesign tool. Windows linking with LLD lacked the Windows SDK and MSVC import libraries. The compiler, replay format, cross-linker flags and first-party dependency are version-sensitive. Rerun all checks and test on native hosts before changing the pin.
+The x86-64 musl archive ran natively. The ARM64 musl archive ran under QEMU. Both are statically linked and still require system zoneinfo for named zones. ARM64 macOS cross-linked to a Mach-O executable but has no runtime result. Intel macOS stopped at the missing Apple codesign tool. Windows linking with LLD lacked the Windows SDK and MSVC import libraries. The compiler, replay format, cross-linker flags and first-party dependencies are version-sensitive. Rerun all checks and test on native hosts before changing the pin.
 
-There is no writable sync, real provider integration, calendar discovery or state persistence in the Blood CLI. The raw projection supports years 1700–2200 and a bounded recurrence subset. Unsupported frequencies, BYSETPOS, PERIOD-valued RDATEs, Windows zone aliases and custom timezone definitions without system IANA data remain gaps. Rust has broader normalization, fallback behavior and a bundled timezone database. The content library preserves unknown syntax without attempting full schema validation. The release decision applies to the offline evaluation only.
+The Blood CLI requires explicit calendar paths and preconfigured provider settings. Account setup, credential management, production provider tests, automatic recovery of uncertain pushes and coordination with simultaneous Rust writers remain outside the experiment. The raw projection supports years 1700–2200 and a bounded recurrence subset. Unsupported frequencies, BYSETPOS, PERIOD-valued RDATEs, Windows zone aliases and custom timezone definitions without system IANA data remain gaps. Rust has broader normalization, fallback behavior and a bundled timezone database. The content library preserves unknown syntax without attempting full schema validation. The release decision applies to the offline evaluation only.

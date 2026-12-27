@@ -9,10 +9,17 @@ struct Preview {
 
 pub struct Usage { message: str }
 
-fn fixtures(args: Vec<str>) -> Vec<ListedEvent> needs { std.sys.Fs }
-    fails { std.sys.IoError, std.Malformed, std.Overflow, InvalidIcs } {
+fn fixtures(args: Vec<str>) -> Vec<ListedEvent> needs { std.sys.Fs, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, InvalidIcs, SyncError } {
     let events: Vec<ListedEvent> = Vec.new()
     for i in 1..args.len() {
+        if std.sys.Fs.stat(args[i])?.kind == std.sys.FileKind.Dir {
+            let zones: Map<str, time.TimeZone> = Map.new()
+            zones.insert("", local_zone(.None)?)
+            let group = local_events(args[i], .None, mut zones)?
+            for doc in group.docs { events.push(doc.item.clone()) }
+            continue
+        }
         let bytes = std.sys.Fs.read_regular_bounded(args[i], 16777216)?
         let stat = std.sys.Fs.stat(args[i])?
         let parsed = parse_ics(bytes.view_of(), .Some(timestamp(stat.modified)), .None)?
@@ -23,17 +30,26 @@ fn fixtures(args: Vec<str>) -> Vec<ListedEvent> needs { std.sys.Fs }
     events
 }
 
+const HELP: str = "Usage: caldir-blood calendars ROOT | list PATH... | import DIR FILE | status|pull|push DIR [--from DATE] [--to DATE] [--tz ZONE] [--dry-run] [--force (push only)] | diff | raw-diff | roundtrip | preview [FILE...]"
+
 fn run()
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process }
-    fails { std.sys.IoError, std.json.Bad, std.Malformed, std.Overflow, InvalidIcs, ProviderError, Usage } {
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed, std.Overflow, InvalidIcs, ProviderError, Usage, SyncError } {
     let args = std.os.args()
     let mode = if args.len() == 0 { "diff" } else { args[0].clone() }
-    if args.len() > 1 && !(mode is "list" | "preview") {
-        fail Usage { message: "Only list and preview accept file arguments" }
-    }
+    if args.len() > 1 && (mode is "diff" | "raw-diff" | "roundtrip") { fail Usage { message: HELP } }
     match mode {
-        "--help" | "-h" => {
-            std.sys.Stdio.write_out("Usage: caldir-blood diff | raw-diff | roundtrip | list FILE... | preview [FILE...]\n")?
+        "--help" | "-h" => { std.sys.Stdio.write_out("$HELP\n")? },
+        "calendars" if args.len() == 2 => {
+            std.sys.Stdio.write_out("${std.json.encode(discover(args[1])?)}\n")?
+        },
+        "import" if args.len() == 3 => {
+            let paths = import_calendar(args[1], args[2])?
+            std.sys.Stdio.write_out("${std.json.encode(paths)}\n")?
+        },
+        "status" | "pull" | "push" => {
+            let report = synchronize(options(args)?)?
+            std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
         },
         "raw-diff" => {
             let bytes = std.sys.Stdio.read_all_bytes(16777216)?
@@ -75,17 +91,18 @@ fn run()
             let preview = Preview { local, remote, incoming: diff.incoming }
             std.sys.Stdio.write_out("${std.json.encode(preview)}\n")?
         },
-        _ => { fail Usage { message: "Usage: caldir-blood diff | raw-diff | roundtrip | list FILE... | preview [FILE...]" } }
+        _ => { fail Usage { message: HELP } }
     }
 }
 
-pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let error = try {
         run()?
         return
     } catch {
         InvalidIcs { message } => message,
-        ProviderError { message } => message,
+        ProviderError { message, .. } => message,
+        SyncError { message } => message,
         Usage { message } => message,
         std.sys.IoError { kind, path } => "$kind ($path)",
         std.json.Bad { .. } => "Invalid JSON payload",

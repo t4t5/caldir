@@ -1,0 +1,77 @@
+namespace caldir
+
+struct Options {
+    mode: str,
+    dir: str,
+    dry_run: bool = false,
+    force: bool = false,
+    zone: Option<str> = .None,
+    from: Option<str> = .None,
+    to: Option<str> = .None
+}
+
+fn options(args: Vec<str>) -> Options fails { Usage } {
+    if args.len() < 2 || args[1].starts_with("--") { fail Usage { message: "Expected calendar directory" } }
+    let opts = Options { mode: args[0].clone(), dir: args[1].clone() }
+    let i: u64 = 2
+    let seen: Set<str> = Set.new()
+    while i < args.len() {
+        let key = args[i]
+        if seen.contains(key) { fail Usage { message: "Duplicate $key" } }
+        seen.insert(key.clone())
+        i = i + 1
+        match key {
+            "--force" if opts.mode == "push" => { opts.force = true },
+            "--dry-run" => { opts.dry_run = true },
+            "--tz" | "--from" | "--to" if i < args.len() => {
+                if key == "--tz" { opts.zone = .Some(args[i].clone()) }
+                if key == "--from" { opts.from = .Some(args[i].clone()) }
+                if key == "--to" { opts.to = .Some(args[i].clone()) }
+                i = i + 1
+            },
+            _ => fail Usage { message: "Unrecognized or incomplete option $key" }
+        }
+    }
+    opts
+}
+
+fn local_zone(requested: Option<str>) -> time.TimeZone needs { std.sys.Fs, std.sys.Env }
+    fails { InvalidIcs, std.sys.IoError } {
+    if requested is .Some(name) { return load_zone(name)? }
+    if std.sys.Env.var("TZ") is .Some(name) && name != "" { return load_zone(name)? }
+    if !std.sys.Fs.exists("/etc/localtime")? { return load_zone("UTC")? }
+    let bytes = std.sys.Fs.read_regular_bounded("/etc/localtime", 1048576)?
+    time.TimeZone.parse(bytes.view_of()) catch {
+        time.TzError { .. } => fail InvalidIcs { message: "Cannot read local time zone. Use --tz ZONE" }
+    }
+}
+
+fn day_boundary(day: i64, zone: time.TimeZone) -> i64 {
+    let wall = day * 86400
+    let info = match zone.resolve_local(wall) {
+        .Unique(value) => value,
+        .Ambiguous { earlier, .. } => earlier,
+        .Gap { before, .. } => before
+    }
+    wall - info.offset_secs.to_i64()
+}
+
+fn sync_date(text: str) -> i64 fails { Usage } {
+    let date = std.time.parse_date(text) catch {
+        std.Malformed => fail Usage { message: "Expected a YYYY-MM-DD date" }
+    }
+    if date.year < 1700 || date.year > 2200 { fail Usage { message: "Date outside supported range" } }
+    std.time.days_from_civil(date)
+}
+
+fn sync_window(opts: Options, zone: time.TimeZone) -> Window needs { std.sys.Clock } fails { Usage } {
+    let now = timestamp(std.sys.Clock.wall()).seconds
+    let today = (now + zone.offset_at(now).offset_secs.to_i64()) / 86400
+    let from = if opts.from is .Some(text) && text == "start" { 0 }
+               else if opts.from is .Some(text) { day_boundary(sync_date(text)?, zone) }
+               else { day_boundary(today - 365, zone) }
+    let last = if opts.to is .Some(text) { sync_date(text)? } else { today + 365 }
+    let to = day_boundary(last + 1, zone)
+    if from >= to { fail Usage { message: "Invalid sync range" } }
+    Window { from, to }
+}

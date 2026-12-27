@@ -1,0 +1,96 @@
+namespace caldir
+
+struct History {
+    dir: str,
+    known: Map<Identity, str>,
+    full: Map<Identity, Document>
+}
+
+fn base_path(dir: str, key: str) -> str {
+    let bytes: [u8] = key
+    "$dir/bases/${digest(bytes)}.ics"
+}
+
+fn history(dir: str, mut zones: Map<str, time.TimeZone>) -> History needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, InvalidIcs, SyncError } {
+    let state = "$dir/.caldir/state"
+    let result = History { dir: state.clone(), known: Map.new(), full: Map.new() }
+    if !std.sys.Fs.exists(state)? { return result }
+    check_kind(state, .Dir)?
+    let known = "$state/known_event_ids"
+    if std.sys.Fs.exists(known)? {
+        for line in std.text.split(read_file(known)?, "\n") {
+            let key = std.text.trim(line)
+            if key != "" { result.known.insert(stored_id(key)?, key.clone()) }
+        }
+    }
+    let bases = "$state/bases"
+    if std.sys.Fs.exists(bases)? {
+        for entry in files(bases)? {
+            if !entry.name.ends_with(".ics") { continue }
+            let path = "$bases/${entry.name}"
+            check_kind(path, .File)?
+            let doc = read_document(path, .None, mut zones)?
+            if path != base_path(state, doc.key) {
+                fail SyncError { message: "Base identity does not match $path" }
+            }
+            let id = doc.item.event.id.clone()
+            if result.full.contains(id) { fail SyncError { message: "Duplicate sync base for ${doc.key}" } }
+            result.known.insert(id.clone(), doc.key.clone())
+            result.full.insert(id, move doc)
+        }
+    }
+    result
+}
+
+fn save_base(mut past: History, doc: Document) needs { std.sys.Fs } fails { std.sys.IoError, SyncError } {
+    let id = doc.item.event.id
+    let path = base_path(past.dir, doc.key)
+    let previous = past.known.get_cloned(id)
+    // Match Rust's per-base atomic replacement, keeping calendar data private.
+    if std.sys.Fs.exists(path)? { check_kind(path, .File)? }
+    let staged = std.sys.AtomicFile.create(path, 384)?
+    staged.write_all(std.bytes.of_str(doc.wire).view_of()) catch {
+        error => {
+            std.sys.AtomicFile.abort(move staged)
+            fail error
+        }
+    }
+    std.sys.AtomicFile.commit(move staged)?
+    past.known.insert(id.clone(), doc.key.clone())
+    if previous is .Some(old) && old != doc.key {
+        let stale = base_path(past.dir, old)
+        if std.sys.Fs.exists(stale)? { std.sys.Fs.remove(stale)? }
+    }
+}
+
+fn save_known(past: History) needs { std.sys.Fs } fails { std.sys.IoError, SyncError, std.Malformed } {
+    let path = "${past.dir}/known_event_ids"
+    let keys = past.known.values()
+    keys.sort()
+    let text = std.text.join(keys, "\n")
+    if !std.sys.Fs.exists(path)? || read_file(path)? != text { save(path, text)? }
+}
+
+fn history_bases(past: History) -> Vec<Base> {
+    let bases: Vec<Base> = Vec.new()
+    for id in past.known.keys_view() {
+        let event: Option<Event> = if past.full.get_view(id) is .Some(doc) {
+            .Some(doc.item.event.clone())
+        } else { .None }
+        bases.push(Base { id: id.clone(), event })
+    }
+    bases
+}
+
+fn backfill(mut past: History, local: Collection, remote: Collection)
+    needs { std.sys.Fs } fails { std.sys.IoError, SyncError } {
+    for doc in remote.docs {
+        let event = doc.item.event
+        if !past.known.contains(event.id) { continue }
+        if local.ids.get_cloned(event.id) is .Some(i) && same(local.docs[i].item.event, event) {
+            if past.full.get_view(event.id) is .Some(base) && same(base.item.event, event) { continue }
+            save_base(mut past, doc)?
+        }
+    }
+}

@@ -232,6 +232,12 @@ fn parse_in_zone(bytes: [u8], mtime: Option<Timestamp>, window: Option<Window>, 
     if local_zone is .Some(local) {
         zones.insert("", load_zone(local)?)
     }
+    load_zones(root, mut zones)?
+    project(root, mtime, zones, window)?
+}
+
+fn load_zones(root: icalendar.Component, mut zones: Map<str, time.TimeZone>)
+    needs { std.sys.Fs } fails { InvalidIcs, std.Malformed } {
     for entry in root.entries {
         if entry is .Component(child) && child.name == "VEVENT" {
             for item in child.entries {
@@ -243,5 +249,4 @@ fn parse_in_zone(bytes: [u8], mtime: Option<Timestamp>, window: Option<Window>, 
             }
         }
     }
-    project(root, mtime, zones, window)?
 }

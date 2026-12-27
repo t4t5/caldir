@@ -1,0 +1,216 @@
+namespace caldir
+
+@derive(std.Json)
+struct Planned {
+    action: str,
+    id: Identity,
+    path: Option<str>,
+    visibility: Option<str>
+}
+
+@derive(std.Json)
+struct Report {
+    calendar: CalendarInfo,
+    from: str,
+    to: str,
+    incoming: Vec<Planned>,
+    outgoing: Vec<Planned>,
+    applied: u64 = 0,
+    pending_push: bool = false
+}
+
+fn describe(changes: Vec<Change>, local: Collection, remote: Collection) -> Vec<Planned> fails { SyncError } {
+    let result: Vec<Planned> = Vec.new()
+    for change in changes {
+        let path: Option<str> = .None
+        let id = if change.local is .Some(i) {
+            path = .Some(local.docs[i].path.clone())
+            local.docs[i].item.event.id.clone()
+        } else if change.remote is .Some(j) {
+            remote.docs[j].item.event.id.clone()
+        } else { fail SyncError { message: "Missing event in plan" } }
+        result.push(Planned { action: change.action.clone(), id, path, visibility: change.visibility.clone() })
+    }
+    result
+}
+
+fn fetch(config: Connection, from: str, to: str, mut zones: Map<str, time.TimeZone>) -> Collection
+    needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, std.json.Bad, ProviderError, SyncError, InvalidIcs, std.Malformed, std.Overflow } {
+    let remote = Collection { docs: Vec.new(), ids: Map.new() }
+    for wire in list_remote(config, from, to, 120000000000)? {
+        let bytes: [u8] = wire
+        add_document(mut remote, document(bytes, "list_events", .None, .None, mut zones)?)?
+    }
+    remote
+}
+
+fn pull_one(dir: str, change: Change, local: Collection, remote: Collection, mut past: History)
+    needs { std.sys.Fs } fails { SyncError, std.sys.IoError } {
+    let path: Option<str> = .None
+    if change.local is .Some(i) {
+        let current = local.docs[i]
+        unchanged(current)?
+        if change.action == "delete" {
+            std.sys.Fs.remove(current.path)?
+            return
+        }
+        path = .Some(current.path.clone())
+    }
+    let .Some(j) = change.remote else { fail SyncError { message: "Missing pull event" } }
+    let doc = remote.docs[j]
+    let _ = install(doc, dir, path)?
+    save_base(mut past, doc)?
+}
+
+fn push_one(config: Connection, change: Change, local: Collection, remote: Collection,
+            mut past: History, mut zones: Map<str, time.TimeZone>, mut occupied: Set<Identity>)
+    needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, std.json.Bad, ProviderError, SyncError, InvalidIcs, std.Malformed, std.Overflow } {
+    let wire = change_wire(change, local, remote)?
+    if change.local is .Some(i) { unchanged(local.docs[i])? }
+    let action = change.action
+    let marker = "${past.dir}/pending-push.json"
+    let command = "${action}_event"
+    let field = "\"event\":${std.json.encode(wire)}"
+    save(marker, "{\"command\":\"$command\",$field}\n")?
+    let payload = request(config, command, field, 15000000000) catch {
+        ProviderError { message, rejected } => {
+            if rejected { std.sys.Fs.remove(marker)? }
+            fail ProviderError { message, rejected }
+        },
+        _ => ?
+    }
+    if action == "delete" {
+        if !payload.is_null() { fail ProviderError { message: "Unexpected delete response" } }
+    } else {
+        let .Some(i) = change.local else { fail SyncError { message: "Missing local push event" } }
+        let before = local.docs[i]
+        let .Str { value } = payload else { fail ProviderError { message: "Expected provider ICS" } }
+        let bytes: [u8] = value
+        let doc = document(bytes, command, .None, .None, mut zones)?
+        let id = doc.item.event.id
+        if id.recurrence_id != before.item.event.id.recurrence_id {
+            fail SyncError { message: "Provider changed the recurrence ID for ${before.key}" }
+        }
+        if id != before.item.event.id && (occupied.contains(id) || past.known.contains(id)) {
+            fail SyncError { message: "Provider returned a conflicting identity ${doc.key}" }
+        }
+        occupied.insert(id.clone())
+        unchanged(before)?
+        let _ = install(doc, config.info.path, .Some(before.path.clone()))?
+        save_base(mut past, doc)?
+    }
+    std.sys.Fs.remove(marker)?
+}
+
+fn push_error(past: History, message: str) -> SyncError needs { std.sys.Fs } fails { std.sys.IoError } {
+    let marker = "${past.dir}/pending-push.json"
+    if std.sys.Fs.exists(marker)? {
+        return SyncError { message: "$message. Push outcome uncertain. Reconcile $marker before syncing." }
+    }
+    SyncError { message: message.clone() }
+}
+
+fn sync_calendar(opts: Options, config: Connection, window: Window, mut zones: Map<str, time.TimeZone>) -> Report
+    needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, std.json.Bad, ProviderError, SyncError, InvalidIcs, std.Malformed, std.Overflow } {
+    let writing = opts.mode != "status" && !opts.dry_run
+    let past = history(opts.dir, mut zones)?
+    let pending = std.sys.Fs.exists("${past.dir}/pending-push.json")?
+    if writing && pending { fail SyncError { message: "Uncertain previous push. Reconcile ${past.dir}/pending-push.json before syncing." } }
+    let local = local_events(opts.dir, .Some(window.clone()), mut zones)?
+    let from = instant_text(window.from)
+    let to = instant_text(window.to)
+    let remote = fetch(config, from, to, mut zones)?
+    let snapshot = Snapshot {
+        local: local.docs.map { doc => doc.item.event.clone() },
+        remote: remote.docs.map { doc => doc.item.event.clone() },
+        bases: history_bases(past)
+    }
+    let diff = compute(snapshot)
+    if config.info.read_only { diff.outgoing.clear() }
+    let report = Report {
+        calendar: config.info.clone(), from, to,
+        incoming: describe(diff.incoming, local, remote)?,
+        outgoing: describe(diff.outgoing, local, remote)?,
+        pending_push: pending
+    }
+    if !writing { return report }
+    if opts.mode == "push" && !opts.force { guard_push(diff)? }
+    // Refuse to apply a plan if editors changed the directory during the fetch.
+    if connection(opts.dir)? != config { fail SyncError { message: "Calendar configuration changed during fetch" } }
+    check_state(opts.dir)?
+    let count: u64 = 0
+    for entry in files(opts.dir)? {
+        if entry.name.ends_with(".ics") { count = count + 1 }
+    }
+    if count != local.docs.len() { fail SyncError { message: "Calendar changed during fetch" } }
+    for doc in local.docs { unchanged(doc)? }
+    std.sys.Fs.make_dir_all("${past.dir}/bases")?
+    backfill(mut past, local, remote)?
+    let errors: Vec<str> = Vec.new()
+    let _ = try {
+        if opts.mode == "pull" {
+            for change in diff.incoming {
+                pull_one(opts.dir, change, local, remote, mut past)?
+                report.applied = report.applied + 1
+            }
+        } else {
+            let occupied: Set<Identity> = Set.new()
+            for id in local.ids.keys_view() { occupied.insert(id.clone()) }
+            for id in remote.ids.keys_view() { occupied.insert(id.clone()) }
+            for change in diff.outgoing {
+                let success = try {
+                    push_one(config, change, local, remote, mut past, mut zones, mut occupied)?
+                    true
+                } catch {
+                    ProviderError { message, rejected: true } => {
+                        errors.push("${change.action}: $message")
+                        false
+                    },
+                    ProviderError { message, .. } => fail push_error(past, message)?,
+                    SyncError { message } => fail push_error(past, message)?,
+                    InvalidIcs { message } => fail push_error(past, message)?,
+                    std.json.Bad { .. } => fail push_error(past, "Invalid JSON payload")?,
+                    std.sys.IoError { kind, path } => fail push_error(past, "$kind ($path)")?,
+                    std.Malformed => fail push_error(past, "Malformed input")?,
+                    std.Overflow => fail push_error(past, "Value out of range")?
+                }
+                if success { report.applied = report.applied + 1 }
+            }
+        }
+        true
+    } catch {
+        error => {
+            save_known(past)?
+            fail error
+        }
+    }
+    save_known(past)?
+    if errors.len() != 0 {
+        let reason = std.text.join(errors, "\n")
+        fail SyncError { message: "Push partially failed (${report.applied} applied): $reason" }
+    }
+    report
+}
+
+fn synchronize(opts: Options) -> Report
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
+    fails { std.sys.IoError, std.json.Bad, ProviderError, SyncError, InvalidIcs, std.Malformed, std.Overflow, Usage } {
+    let config = connection(opts.dir)?
+    if config.info.provider is .None { fail SyncError { message: "Local calendar has no remote" } }
+    if opts.mode == "push" && config.info.read_only { fail SyncError { message: "Read-only calendar" } }
+    let zone = local_zone(opts.zone)?
+    let window = sync_window(opts, zone)?
+    let zones: Map<str, time.TimeZone> = Map.new()
+    zones.insert("", zone)
+    if opts.mode == "status" || opts.dry_run { return sync_calendar(opts, config, window, mut zones)? }
+    let lock_path = "${opts.dir}/.caldir/blood.lock"
+    std.sys.Fs.with_lock(lock_path, .ExclusiveNonBlocking, { =>
+        sync_calendar(opts, config, window, mut zones)?
+    }) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => fail SyncError { message: "Calendar busy ($lock_path)" },
+        _ => ?
+    }
+}

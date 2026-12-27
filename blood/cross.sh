@@ -13,6 +13,14 @@ export BLOOD_CC="$PWD/experiments/cross-cc.sh"
 "$work/native" list fixtures/complex.ics > "$work/expected"
 python3 -B -c 'import evaluate, json; print(json.dumps([*evaluate.golden(), *evaluate.local_day("Europe/Stockholm")]))' > "$work/request"
 "$work/native" raw-diff < "$work/request" > "$work/diffs"
+printf '#!%s\n' "$(command -v python3)" > "$work/caldir-provider-check"
+cat >> "$work/caldir-provider-check" <<'PY'
+import json, sys
+request = json.load(sys.stdin)
+assert request["command"] in ("list_events", "create_event")
+print(json.dumps({"status": "success", "data": request["params"].get("event", [])}))
+PY
+chmod 700 "$work/caldir-provider-check"
 archives=()
 for arch in x86_64 aarch64; do
     triple=$arch-unknown-linux-musl
@@ -28,17 +36,27 @@ for arch in x86_64 aarch64; do
     cat > "$dir/README.md" <<'README'
 # Caldir Blood offline evaluation
 
-This read-only preview requires Linux and system IANA zoneinfo. Use only with fixtures. It does not sync real calendars. The optional preview command needs the separate Rust test provider from the Caldir worktree.
+This experimental CLI requires Linux and system IANA zoneinfo. Use only with disposable fixtures. Import, pull and push can change files and push can change remote events. The provider commands require a separate executable on PATH. No provider is bundled.
 
 ```sh
 ./caldir-blood list fixtures/complex.ics
 ./caldir-blood roundtrip < fixtures/local.ics
+calendar=$(mktemp -d)
+./caldir-blood import "$calendar" fixtures/local.ics
+./caldir-blood list "$calendar"
 ```
 README
     runner=()
     if [[ $arch == aarch64 ]]; then runner=(qemu-aarch64); fi
     "${runner[@]}" "$dir/caldir-blood" list fixtures/complex.ics | cmp "$work/expected" -
     "${runner[@]}" "$dir/caldir-blood" raw-diff < "$work/request" | cmp "$work/diffs" -
+    calendar="$work/$arch"
+    mkdir -p "$calendar/.caldir"
+    printf '[remote]\nprovider="check"\n' > "$calendar/.caldir/config.toml"
+    TZ=UTC "${runner[@]}" "$dir/caldir-blood" import "$calendar" fixtures/local.ics | jq -e 'length == 2' >/dev/null
+    TZ=UTC PATH="$work:$PATH" "${runner[@]}" "$dir/caldir-blood" push "$calendar" --from 2026-01-01 --to 2026-01-31 |
+        jq -e '.applied == 2' >/dev/null
+    test "$(find "$calendar/.caldir/state/bases" -name '*.ics' | wc -l)" -eq 2
     tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$work" -cf - "$name" |
         gzip -n > "$dist/$name.tar.gz"
     archives+=("$name.tar.gz")

@@ -1,20 +1,11 @@
 namespace caldir
 
-pub struct ProviderError { message: str }
+pub struct ProviderError { message: str, rejected: bool = false }
 
-@derive(std.Json)
-struct Response {
-    status: str,
-    data: Option<Vec<str>>,
-    error: Option<str>
-}
-
-pub fn fixture_events() -> Vec<ListedEvent>
-    needs { std.sys.Process, std.sys.Fs }
-    fails { std.sys.IoError, std.json.Bad, ProviderError, InvalidIcs, std.Malformed, std.Overflow } {
-    let request = "{\"command\":\"list_events\",\"params\":{\"from\":\"1970-01-01T00:00:00Z\",\"to\":\"2100-01-01T00:00:00Z\"}}\n"
-    let cmd = std.sys.command("caldir-provider-blood-fixture")
-    cmd.timeout_ns = 5000000000
+fn rpc(program: str, request: str, timeout: u64) -> std.json.Value
+    needs { std.sys.Process } fails { std.sys.IoError, std.json.Bad, ProviderError } {
+    let cmd = std.sys.command(program)
+    cmd.timeout_ns = timeout
     let child = std.sys.spawn_stdin(cmd)?
     child.write_all(std.bytes.of_str(request).view_of()) catch {
         std.sys.IoError { kind, path } => {
@@ -26,13 +17,62 @@ pub fn fixture_events() -> Vec<ListedEvent>
     if output.status != std.sys.Exit.Code(0) {
         fail ProviderError { message: "Provider exited with ${output.status}: ${output.stderr}" }
     }
-    let response: Response = std.json.decode(output.stdout)?
-    if response.status != "success" || response.error is .Some(_) {
-        fail ProviderError { message: response.error ?? "Unknown provider error" }
+    let response = std.json.Value.parse(output.stdout)?
+    let .Object { keys, values } = response else { fail ProviderError { message: "Invalid provider envelope" } }
+    let data: Option<std.json.Value> = .None
+    let status = ""
+    let error: Option<str> = .None
+    let seen: Set<str> = Set.new()
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if seen.contains(key) { fail ProviderError { message: "Duplicate provider field $key" } }
+        seen.insert(key.clone())
+        match key {
+            "status" => { status = values[i].as_str() ?? "" },
+            "data" => { data = .Some(values[i].clone()) },
+            "error" => {
+                let .Some(message) = values[i].as_str() else { fail ProviderError { message: "Invalid provider error" } }
+                error = .Some(message.clone())
+            },
+            _ => {}
+        }
     }
-    let .Some(payload) = response.data else {
-        fail ProviderError { message: "Missing provider data" }
+    if status != "success" || error is .Some(_) {
+        fail ProviderError { rejected: status == "error" && data is .None && error is .Some(_), message: (error ?? "Unknown provider error").clone() }
     }
+    let .Some(payload) = data else { fail ProviderError { message: "Missing provider data" } }
+    payload.clone()
+}
+
+fn request(config: Connection, command: str, fields: str, timeout: u64) -> std.json.Value
+    needs { std.sys.Process } fails { std.sys.IoError, std.json.Bad, ProviderError } {
+    let .Some(name) = config.info.provider else { fail ProviderError { message: "No remote configured" } }
+    let params = config.params.clone()
+    params.push(fields.clone())
+    let body = std.text.join(params, ",")
+    let line = "{\"command\":\"$command\",\"params\":{$body}}\n"
+    rpc("caldir-provider-$name", line, timeout)?
+}
+
+fn list_remote(config: Connection, from: str, to: str, timeout: u64) -> Vec<str>
+    needs { std.sys.Process } fails { std.sys.IoError, std.json.Bad, ProviderError } {
+    let payload = request(config, "list_events", "\"from\":\"$from\",\"to\":\"$to\"", timeout)?
+    let .List { items } = payload else { fail ProviderError { message: "Expected event array" } }
+    let result: Vec<str> = Vec.new()
+    for i in 0..items.len() {
+        let .Str { value } = items[i] else { fail ProviderError { message: "Expected ICS string" } }
+        result.push(value.clone())
+    }
+    result
+}
+
+pub fn fixture_events() -> Vec<ListedEvent>
+    needs { std.sys.Process, std.sys.Fs }
+    fails { std.sys.IoError, std.json.Bad, ProviderError, InvalidIcs, std.Malformed, std.Overflow } {
+    let fixture = Connection {
+        info: CalendarInfo { path: "", provider: .Some("blood-fixture") }, params: Vec.new()
+    }
+    let payload = list_remote(fixture, "1970-01-01T00:00:00Z", "2100-01-01T00:00:00Z", 5000000000)?
     let events: Vec<ListedEvent> = Vec.new()
     for ics in payload {
         let bytes = std.bytes.of_str(ics)

@@ -1,0 +1,89 @@
+namespace caldir
+
+fn event_component(wire: str) -> icalendar.Component fails { InvalidIcs, std.Malformed } {
+    let bytes: [u8] = wire
+    let root = calendar(bytes)?
+    for entry in root.entries {
+        if entry is .Component(child) && child.name == "VEVENT" { return child.clone() }
+    }
+    fail InvalidIcs { message: "Missing VEVENT" }
+}
+
+fn merge_params(local: str, remote: str) -> str fails { InvalidIcs, std.Malformed } {
+    let existing: Set<str> = Set.new()
+    for param in parameters(local)? { existing.insert(param.name.clone()) }
+    let result = local.clone()
+    let start: u64 = 0
+    let quoted = false
+    for i in 0..=remote.len() {
+        if i < remote.len() && remote.byte(i) == 34 { quoted = !quoted }
+        if !quoted && (i == remote.len() || remote.byte(i) == 59) {
+            if i > start {
+                let suffix = remote[start..i]
+                let values = parameters(suffix)?
+                if !existing.contains(values[0].name) { result = "$result$suffix" }
+            }
+            start = i
+        }
+    }
+    result
+}
+
+fn update_wire(local: Document, remote: Document, visibility: Option<str>) -> str
+    fails { InvalidIcs, std.Malformed } {
+    let bytes: [u8] = local.wire
+    let root = calendar(bytes)?
+    let event = event_component(local.wire)?
+    if local.item.event.visibility is .None && visibility is .Some(class) {
+        event.entries.push(.Property(icalendar.Property {
+            name: "CLASS", parameters: "", value: std.text.ascii_upper_str(class)
+        }))
+    }
+    let base = event_component(remote.wire)?
+    let seen: Set<str> = Set.new()
+    for entry in base.entries {
+        if entry is .Property(prop) && prop.name.starts_with("X-") && !seen.contains(prop.name) {
+            seen.insert(prop.name.clone())
+            let found = false
+            for i in 0..event.entries.len() {
+                if event.entries[i] is .Property(current) && current.name == prop.name {
+                    let merged = current.clone()
+                    merged.parameters = merge_params(current.parameters, prop.parameters)?
+                    event.entries[i] = .Property(merged)
+                    found = true
+                }
+            }
+            if !found { event.entries.push(entry.clone()) }
+        }
+    }
+    for i in 0..root.entries.len() {
+        if root.entries[i] is .Component(child) && child.name == "VEVENT" {
+            root.entries[i] = .Component(event.clone())
+        }
+    }
+    icalendar.serialize([root].to_vec())
+}
+
+fn change_wire(change: Change, local: Collection, remote: Collection) -> str
+    fails { InvalidIcs, std.Malformed, SyncError } {
+    if change.local is .Some(i) {
+        if change.remote is .Some(j) {
+            return update_wire(local.docs[i], remote.docs[j], change.visibility)?
+        }
+        return local.docs[i].wire.clone()
+    }
+    if change.remote is .Some(j) { return remote.docs[j].wire.clone() }
+    fail SyncError { message: "Missing event for push" }
+}
+
+fn guard_push(diff: Diff) fails { SyncError } {
+    let creates: u64 = 0
+    let deletes: u64 = 0
+    for change in diff.outgoing {
+        if change.action == "create" { creates = creates + 1 }
+        if change.action == "delete" { deletes = deletes + 1 }
+    }
+    if creates >= 10 || deletes >= 10 {
+        fail SyncError { message: "Push would create $creates and delete $deletes events. Check status and use --force to proceed." }
+    }
+}

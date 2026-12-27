@@ -29,8 +29,10 @@ export CARGO_TARGET_DIR="$root/target"
 cargo test --locked -p caldir-core --lib -- diff::
 cargo build --release --locked --manifest-path blood/experiments/reference/Cargo.toml
 cargo build --locked -p caldir-core --example caldir-provider-blood-fixture --target-dir "$root/target"
+cargo build --locked -p caldir-cli --bin caldir
 
 for bin in "$root/target/caldir-blood" "$root/target/caldir-blood-release"; do
+    CALDIR_BLOOD_BIN="$bin" python3 -B blood/sync_tests.py
     CALDIR_BLOOD_BIN="$bin" cargo test --locked -p caldir-core --lib diff::calendar_diff
     "$bin" list "$scratch/calendars/local.ics" | jq -e '
         length == 2 and .[0].summary == "Local fixture with a folded title"
@@ -56,4 +58,4 @@ python3 blood/evaluate.py
 bash blood/campaign.sh
 cmp blood/fixtures/local.ics "$scratch/calendars/local.ics"
 test -z "$(find "$scratch/home" "$scratch/config" -mindepth 1 -print -quit)"
-echo "Blood tests, Rust parity and offline provider preview passed"
+echo "Blood tests, Rust parity and offline provider sync passed"

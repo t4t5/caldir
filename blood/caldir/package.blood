@@ -2,6 +2,11 @@ Package {
     name: "caldir"
     version: "0.1.0"
     entry: "caldir.main"
-    deps: [Dep { name: "rrule", caps: [] }, Dep { name: "icalendar", caps: [] }, Dep { name: "time", source: .Blood, caps: [.Fs] }]
-    caps: [.Stdio, .Env, .Fs, .Process]
+    deps: [
+        Dep { name: "rrule", caps: [] },
+        Dep { name: "icalendar", caps: [] },
+        Dep { name: "time", source: .Blood, caps: [.Fs] },
+        Dep { name: "toml", source: .Blood, caps: [] }
+    ]
+    caps: [.Stdio, .Env, .Fs, .Process, .Clock]
 }

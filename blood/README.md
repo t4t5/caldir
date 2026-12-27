@@ -1,20 +1,49 @@
 # Caldir in Blood
 
-This is a read-only port of Caldir’s diff and fixture preview to Blood 0.0.24. The [evaluation](EVALUATION.md) records the migration decision, measured results and gaps. The Rust product and release workflow remain separate.
+This experimental Blood 0.0.24 CLI reads and writes Caldir directories and speaks the Caldir provider protocol. **Use disposable fixtures only.** A push can change or delete remote events. The [evaluation](EVALUATION.md) records the migration decision, measured results and gaps. The Rust product and release workflow remain separate.
 
 ## Try it on hal-1
 
-From the worktree root, with Rust installed, run the following commands. The first build needs access to the Nix cache, the locked Rust dependencies and the pinned Blood `time` package. Calendar operations use only local fixtures.
+From the worktree root, with Rust installed, run the following commands. The first build needs access to the Nix cache, the locked Rust dependencies and the pinned Blood `time` and `toml` packages. Calendar operations use only local fixtures.
 
 ```sh
 export NIX_CONFIG='extra-experimental-features = nix-command flakes'
 nix-shell blood/shell.nix --run 'bash blood/verify.sh'
+bash blood/demo.sh
 target/caldir-blood-release list blood/fixtures/complex.ics
 target/caldir-blood-release roundtrip < blood/fixtures/complex.ics
 PATH="$PWD/target/debug/examples" target/caldir-blood-release preview blood/fixtures/local.ics
 ```
 
-`list` reads one or more VCALENDAR files and emits JSON with the projected VEVENTs. `roundtrip` accepts a single VCALENDAR on stdin and writes normalized ICS. `preview` starts only `caldir-provider-blood-fixture` from PATH, sends one JSON `list_events` request, closes stdin and checks the response, exit status and five-second timeout. The bundled provider uses Caldir’s Rust RPC handler and embedded fixtures. Preview assumes an empty history, treats local fixtures as in-window and fetches the fixed 1970–2100 range. Only incoming changes are shown. These commands never apply changes.
+[`demo.sh`](demo.sh) creates two temporary directories with two local events and four remote events. It restricts PATH to the Rust fixture provider and isolates HOME, XDG configuration and provider storage. It pulls four changes, pushes one, checks for an empty plan and prints five saved identities. It removes the temporary directories on exit. It needs Bash and jq.
+
+## Working with fixture directories
+
+The CLI takes explicit paths. It doesn't open your global Caldir configuration. Use only trusted directories and provider executables. The [demo](demo.sh) shows how to set up a writable provider with a temporary storage directory. Running any provider command outside that environment can reach an installed provider and its credentials.
+
+| Command | Effect |
+| --- | --- |
+| `calendars ROOT` | List non-hidden calendar directories and their provider and read-only settings. |
+| `import DIR FILE` | Split a VCALENDAR into one ICS file per VEVENT, preserving shared components. Existing identities fail validation. |
+| `status DIR` | Fetch the provider window and report both directions as JSON. |
+| `pull DIR` | Apply incoming creates, updates and deletes to the directory. |
+| `push DIR` | Send outgoing changes, then save provider responses and assigned UIDs. |
+
+Local-only directories need no metadata. Connected calendars read `.caldir/config.toml`. The `[remote]` table selects `caldir-provider-NAME` through its `provider` field. The remaining fields go into each request’s parameters. A top-level `read_only = true` blocks import and push. Use the same storage environment for each call.
+
+Status, pull and push accept `--from YYYY-MM-DD`, `--to YYYY-MM-DD` and `--tz Europe/Stockholm`. The default interval spans 365 days on either side of today. The final day is inclusive. The provider receives an exclusive upper bound. Use `--from start` for the Unix epoch. The zone defaults to TZ, then /etc/localtime, then UTC.
+
+Reports show the plan before application and the number applied. Status and `--dry-run` call list_events without writing local state or sending provider changes. Push requires `--force` for ten or more creates or ten or more deletes. Updates preserve existing filenames. New files use local dates or a recurring prefix, an ASCII slug and a suffix on collision.
+
+### State and recovery
+
+Successful writes save full ICS bases under `.caldir/state/bases/` and retain identities in `known_event_ids` after deletion. Blood and Rust can use this history in turn. The Blood lock coordinates connected-calendar writes only between Blood processes. Avoid concurrent editors and Rust syncs. A batch can partially succeed.
+
+A provider rejection leaves other changes eligible to run. An interrupted request, malformed reply or local failure after a request can leave `.caldir/state/pending-push.json` containing the attempted command and ICS. Check `pending_push` in status. Compare the marker, the remote fixture and the local file, reconcile the result including any assigned UID, and remove the marker only after resolving the discrepancy. Further writes to that connected calendar stop while it exists. Rust does not check the marker. For a disposable demo, start again with a fresh fixture.
+
+## Read-only commands
+
+`list` reads calendar directories or individual VCALENDAR files and emits JSON with the projected VEVENTs. `roundtrip` accepts a single VCALENDAR on stdin and writes normalized ICS. `preview` starts only `caldir-provider-blood-fixture` from PATH, sends one JSON `list_events` request, closes stdin and checks the response, exit status and five-second timeout. The bundled provider uses Caldir’s Rust RPC handler and embedded fixtures. Preview assumes an empty history, treats local fixtures as in-window and fetches the fixed 1970–2100 range. Only incoming changes are shown. These commands never apply changes.
 
 ## Diff a snapshot
 
@@ -39,12 +68,13 @@ This returns an incoming create at remote index 0. A local item has shape `{"ics
 ## Reproduce the evaluation
 
 ```sh
+nix-shell blood/shell.nix --run 'bash blood/bench.sh --sync'
 nix-shell blood/shell.nix --run 'bash blood/bench.sh'
 nix-shell blood/shell.nix --arg cross true --run 'bash blood/cross.sh'
 nix-shell blood/shell.nix --run 'bash blood/package.sh'
 ```
 
-`verify.sh` checks the standalone packages, VM and native tests, debug and release parity, isolated provider behavior, raw snapshots, sync histories, the 160-case matrix and deliberate fault detection. `bench.sh` times fresh processes, release builds and edits in temporary source copies. `cross.sh` builds static Linux binaries for x86-64 and ARM64, verifies the latter under QEMU and checks both against native output. The optional cross shell may build a musl sysroot on first use. Linux archives include fixtures and notices. Preview needs the separate fixture provider.
+`verify.sh` checks the standalone packages, VM and native tests, debug and release parity, isolated provider reads and writes, shared Rust and Blood state, raw snapshots, sync histories, the 160-case matrix and deliberate fault detection. `bench.sh --sync` compares release CLIs against the same writable local provider. `bench.sh` times fresh processes, release builds and edits in temporary source copies. `cross.sh` builds static Linux binaries for x86-64 and ARM64, verifies the latter under QEMU and checks both against native output and exercises import and push through a local echo provider. The optional cross shell may build a musl sysroot on first use. Linux archives include fixtures and notices. Provider executables ship separately.
 
 `package.sh` creates versioned MIT source archives for [icalendar](icalendar/README.md) and [rrule](rrule/README.md), extracts each into a clean directory, runs its tests and builds [a separate consumer](experiments/consumer.blood.in) against both. Archives and checksum lists live under `target/blood-dist/`. Each library directory can be tagged in its own Git repository or consumed as a workspace member. The scripts never publish.
 

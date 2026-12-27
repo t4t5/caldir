@@ -6,7 +6,7 @@ pub struct Identity {
     recurrence_id: Option<str>
 }
 
-@derive(std.Json, Copy)
+@derive(std.Json, Copy, Eq)
 pub struct Timestamp {
     seconds: i64,
     nanos: u32
