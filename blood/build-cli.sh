@@ -11,12 +11,14 @@ cross_cc="$PWD/blood/experiments/cross-cc.sh"
 mkdir -p "$out"
 work=$(mktemp -d "$out/build.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-cp -r blood/{workspace.blood,package.lock,caldir,icalendar,rrule} "$work/"
+cp -r blood/{workspace.blood,package.lock,caldir,icalendar,rrule,tzid} "$work/"
 HOME="$work" XDG_CONFIG_HOME="$work/.config" python3 -B blood/cli_assets.py target/debug/caldir > "$work/caldir/entry.blood"
+python3 -B blood/zone_assets.py > "$work/caldir/bundled.blood"
 cd "$work"
 blood pkg fetch --frozen
 blood check --frozen
 blood lint
+blood test --engine native -k "embedded TZif fallback"
 blood build caldir.cli.main --release -o "$out/caldir"
 if [[ ${1:-} == --cross ]]; then
     export BLOOD_CLANG="$BLOOD_CC"

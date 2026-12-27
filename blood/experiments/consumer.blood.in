@@ -5,7 +5,7 @@ pub fn main() needs { std.sys.Stdio } fails { icalendar.Invalid, std.Malformed, 
     let monday = std.time.parse_date("2026-01-05")?
     let next = std.time.parse_date("2026-01-12")?
     let rule = rrule.parse("FREQ=WEEKLY;COUNT=2")?
-    if rrule.any_day(rule, monday, next, { date => date == next })? {
+    if tzid.normalize("Eastern Standard Time") == "America/New_York" && rrule.any_day(rule, monday, next, { date => date == next })? {
         std.sys.Stdio.write_out(icalendar.serialize(doc))?
     }
 }

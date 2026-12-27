@@ -1,0 +1,117 @@
+namespace caldir
+
+struct AgendaSource { path: str, key: str, component: icalendar.Component, projection: Projection }
+
+fn recurrence_label(prop: icalendar.Property, zones: Map<str, time.TimeZone>) -> str fails { InvalidIcs, std.Malformed } {
+    let value = date_value(prop.value, prop.parameters, zones)?
+    if value.kind.starts_with("TZID=") { "${value.kind}:${prop.value}" } else { value.key.clone() }
+}
+
+// Match the Rust reader's last scalar value. Sync validates the original document.
+fn agenda_component(input: icalendar.Component) -> icalendar.Component {
+    let result = icalendar.Component { name: "VEVENT", entries: Vec.new() }
+    let last: Map<str, u64> = Map.new()
+    let date = false
+    for i in 0..input.entries.len() {
+        if input.entries[i] is .Property(p) {
+            if p.name == "DTSTART" { date = p.value.len() == 8 }
+            if !(p.name is "RDATE" | "EXDATE" | "ATTENDEE" | "ATTACH") { last.insert(p.name.clone(), i) }
+        }
+    }
+    for i in 0..input.entries.len() {
+        let entry = input.entries[i]
+        if entry is .Property(p) {
+            if last.get_view(p.name) is .Some(index) && index != i { continue }
+            if p.name == "DURATION" {
+                if last.contains("DTEND") || p.value.starts_with("-") { continue }
+                if date {
+                    let duration = icalendar.parse_duration(p.value) catch { icalendar.Invalid { .. } => { continue } }
+                    let days = duration.days + duration.seconds / 86400
+                    result.entries.push(icalendar.Entry.Property(icalendar.Property { name: "DURATION", parameters: "", value: "P${days}D" }))
+                    continue
+                }
+            }
+            if p.name is "SUMMARY" | "DESCRIPTION" | "LOCATION" {
+                let raw = agenda_text(p.value)
+                result.entries.push(icalendar.Entry.Property(icalendar.Property { name: p.name.clone(), parameters: p.parameters.clone(), value: icalendar.encode_text(raw) }))
+                continue
+            }
+        }
+        result.entries.push(entry.clone())
+    }
+    result
+}
+
+fn agenda_source(path: str, mut zones: Map<str, time.TimeZone>) -> AgendaSource
+    needs { std.sys.Fs } fails { InvalidIcs, SyncError, std.sys.IoError, std.Malformed, std.Overflow } {
+    check_kind(path, .File)?
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 16777216)?
+    let root = calendar(bytes.view_of()) catch {
+        InvalidIcs { .. } => {
+            let text = repair_lines(std.text.from_utf8_slice(bytes.view_of())?)
+            calendar(std.bytes.of_str(text).view_of())?
+        },
+        _ => ?
+    }
+    load_zones(root, mut zones)?
+    let event: Option<icalendar.Component> = .None
+    for entry in root.entries {
+        if entry is .Component(child) && child.name == "VEVENT" {
+            if event is .Some(_) { fail SyncError { message: "Expected exactly one VEVENT in $path" } }
+            event = .Some(agenda_component(child))
+        }
+    }
+    let .Some(component) = event else { fail InvalidIcs { message: "Missing VEVENT" } }
+    let projection = project_event(component, .None, zones, .None, true)?
+    let key = projection.item.event.id.uid.clone()
+    for entry in component.entries {
+        if entry is .Property(p) && p.name == "RECURRENCE-ID" {
+            key = "${key}__${recurrence_label(p, zones)?}"
+        }
+    }
+    AgendaSource { path: path.clone(), key, component: component.clone(), projection }
+}
+
+// Preserve the order used by the Rust CLI for overlapping TEXT escapes.
+fn agenda_text(text: str) -> str {
+    let s = std.text.replace(text, "\\\\", "\\")
+    s = std.text.replace(std.text.replace(s, "\\,", ","), "\\;", ";")
+    s = std.text.replace(s, "\\:", ":")
+    std.text.replace(std.text.replace(s, "\\N", "\n"), "\\n", "\n")
+}
+
+fn begins_property(line: str) -> bool {
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if b is 58 | 59 { return i > 0 }
+        if !std.text.is_ascii_alnum(b) && b != 45 { return false }
+    }
+    false
+}
+
+// Recover common non-conforming feeds for display only.
+fn repair_lines(text: str) -> str {
+    let out = std.text.Builder.new()
+    let previous = false
+    let normalized = std.text.replace(text, "\r\n", "\n")
+    for line in std.text.split(normalized, "\n") {
+        if line == "" { continue }
+        if previous && (line.starts_with(" ") || line.starts_with("\t")) {
+            out.push_str_range(line, 1, line.len() - 1)
+            continue
+        }
+        if previous && !begins_property(line) {
+            out.push_str("\\n")
+            out.push_str(line)
+            continue
+        }
+        if previous { out.push_str("\n") }
+        let name = std.text.split_once(line, ";") catch { std.NotFound => { out.push_str(line); previous = true; continue } }
+        if name.after.starts_with(";") && !name.before.contains(":") {
+            out.push_str(name.before)
+            out.push_str(name.after)
+        } else { out.push_str(line) }
+        previous = true
+    }
+    std.text.Builder.finish(move out)
+}

@@ -1,6 +1,6 @@
 # Should Caldir move to Blood?
 
-**Keep the Rust production release while evaluating the Blood CLI on disposable calendars.** Blood implements all 17 command paths and can alternate with Rust on the same fixture. The biggest remaining risks are recurrence and timezone coverage, recovery after interrupted writes, authentication with real providers and support for other platforms.
+**Keep the Rust production release while evaluating the Blood CLI on disposable calendars.** Blood implements all 17 command paths and can alternate with Rust on the same fixture. The expanded recurrence and timezone tests match Rust within the cases below. The biggest remaining risks are recovery after interrupted writes, authentication with real providers and support for other platforms.
 
 ## Linux CLI compatibility
 
@@ -20,13 +20,28 @@
 
 The tests compare exact output for selected requests and inspect side effects for writes. The date parser accepts a subset of Rust's natural-language inputs. Unicode filename transliteration, argument diagnostics and interactive prompts can differ. Blood prints a sign-in URL for the user to open. Its `status` leaves legacy sync bases untouched. Upstream `update` would install a Rust release over the experimental CLI. The test never downloads a release.
 
+## Recurrence and timezone comparison
+
+The three original failures now match Rust. The agenda expands hourly rules and last-weekday rules with BYSETPOS, and Eastern Standard Time resolves to America/New_York. A spring gap preserves the original RECURRENCE-ID even when the displayed time moves. Fall overlaps distinguish Linux floating times from explicitly zoned times. For an event ending during a repeated hour the Rust implementation resolves the shifted wall time again. The tests include 30-minute changes on Lord Howe and the skipped day in Apia.
+
+| Input | Comparison with Rust |
+| --- | --- |
+| 232 public ICS files | 24 contained no VEVENT. Of 6,157 components, both readers accepted 6,063 and rejected the same 94. All 11,992 returned agenda rows matched. |
+| 439 public recurrence schedules | All 7,024 sync plans matched over 16 one-day windows per schedule. |
+| 2,660 generated components | All 42,151 agenda rows matched. Cases include 598 IANA names, 281 Windows names and display labels, clock selectors, DST and year boundaries spanning 1997–2032. |
+| Synthetic sync windows | All 7,686 leap-year daily windows and 868 short windows across zone transitions matched. |
+
+The [public corpus](README.md#recurrence-and-timezone-comparison) includes Thunderbird, Etar, calendar subscription and malformed input examples. The runner normalizes doubled CR line endings, separates VEVENTs into Caldir files with a calendar wrapper and shared VTIMEZONEs, and keeps each UID group together. It compares complete JSON rows as multisets, retaining duplicate counts and ignoring output order. Each batch covers two calendar years around the first start year plus two preceding days. If either reader rejects a batch, the runner bisects it to isolate the affected groups. Shared rejections mean both exited with an error. Error messages can differ.
+
+For sync tests the runner extracts DTSTART, the last RRULE, EXDATE and RDATE and supplies fresh UIDs. This isolates window membership from provider metadata, original UIDs and event durations. Rust and Blood each compute plans from ICS. These checks do not write to a remote service. A separate disk regression protects against a false delete when legacy history stores a Windows name. Rust normalizes aliases on ICS ingestion and treats only IANA names as zones when decoding stored IDs.
+
 ## Writable sync
 
 [`bash blood/demo.sh`](demo.sh) runs Blood against the Rust fixture provider. The [integration suite](sync_tests.py) checks disk state across separate invocations. In one test Blood pulls an event, Rust pushes a local edit with an artificially old mtime, and Blood pulls a remote edit despite a newer local mtime. Both sides use the shared base to choose the changed version. A final remote deletion removes the local file and retains the known ID.
 
 The suite also covers assigned UIDs, repeated X-properties, privacy inheritance, legacy IDs, cancelled overrides, read-only calendars, dry runs, bulk guards, busy locks and concurrent edits. A provider rejection allows later changes to proceed. A lost or malformed response leaves a pending record and blocks further writes until reconciliation. These tests use local processes and disposable provider storage. The Rust provider binaries for real services have not been exercised with Blood.
 
-### Linux release CLI timings
+### Linux release CLI timings before the timezone and recurrence expansion
 
 `bash blood/bench.sh --cli` measured fresh CLI processes on hal-1 against the same release Rust fixture provider. Both ran with the same CLI arguments, standard configuration and human-readable output. Each trial populated a new temporary directory on the worktree filesystem, pulled it, checked idle status, pushed one edit, pulled one edit and verified convergence. The harness alternated engine order, discarded one warm-up per engine and took the median of seven trials. Times are milliseconds, including subprocess and filesystem work.
 
@@ -37,7 +52,7 @@ The suite also covers assigned UIDs, repeated X-properties, privacy inheritance,
 | 1,000 | Rust | 41.57 | 41.63 | 48.11 | 38.58 |
 | 1,000 | Blood | 54.00 | 27.23 | 38.92 | 27.69 |
 
-For 1,000 events, Blood took 35% less time on idle status, 19% less to push one change and 28% less to pull one change. Its initial pull took 30% longer. The release executables were 2,238,856 bytes for Blood and 10,069,368 bytes for Rust, excluding the shared provider. These trials use simple timed events and local storage. Release profiles, timezone support and parser coverage differ. Live service latency could easily exceed the differences here.
+For 1,000 events, Blood took 35% less time on idle status, 19% less to push one change and 28% less to pull one change. Its initial pull took 30% longer. The release executables at that point were 2,238,856 bytes for Blood and 10,069,368 bytes for Rust, excluding the shared provider. The expanded Blood CLI with embedded zoneinfo is about 3.4 MB. These trials use simple timed events and local storage. Release profiles, timezone support and parser coverage differ. Live service latency could easily exceed the differences here.
 
 Earlier measurements with the explicit-path harness (`bench.sh --sync`) exposed a write bottleneck. The first Blood implementation took 872.69 ms to pull 1,000 events. Its default write flushed each base file and its parent directory. Matching Rust’s atomic replacement of individual bases dropped that to 56.14 ms. Each base is staged with owner-only permissions. The pending push record still uses a durable write. A whole batch has no power-loss atomicity guarantee.
 
@@ -48,15 +63,15 @@ The [commands](README.md) use fixtures on hal-1, an AMD Ryzen 9 9955HX Linux hos
 | Check | Outcome |
 | --- | --- |
 | Rust workspace | `just check` and `just test` passed with 1,027 tests passing. Local loopback was needed for workspace tests. |
-| Blood workspace | Zero lint findings, 23 VM tests, 20 native tests and 512 seeds for each of three Tape properties |
+| Blood workspace | Zero lint findings, 32 VM tests, 29 native tests and 512 seeds for each of three Tape properties |
 | Linux CLI | Two Rust CLI integration tests and 15 Python cases with isolated configuration and local provider processes |
-| Disk and provider sync | 17 integration cases per Blood build including Rust interoperation |
+| Disk and provider sync | 18 integration cases per Blood build including Rust interoperation |
 | Normalized diff | Rust’s CalendarDiff suite ran against both Blood builds. The adapter supplies normalized identities, equivalence and window membership. |
 | Recurrence matrix | 160 cases from two windows, eight master states and ten override states, plus 128 seeded samples |
-| Raw inputs | 79 distinct snapshots and 3,660 daily windows over ten recurrence patterns in leap year 2024 matched Rust |
+| Raw inputs | 87 snapshots and 7,686 daily windows over 21 recurrence patterns in leap year 2024 matched Rust |
 | Histories | 256 seeds × 36 rounds produced identical ordered plans and simulated states. Every history reached an empty diff. |
 | Rejection | Eight malformed documents and 14 invalid snapshot batches failed without partial output. Provider exit, missing executable, malformed JSON, error envelope, missing data, invalid ICS and timeout were exercised. |
-| Packaging | Both library archives passed isolated checks, VM and native tests and a separate consumer build. Both Linux archives passed harness checks and a CLI smoke test that creates, lists and syncs an event through an echo provider. |
+| Packaging | All three library archives passed isolated checks, VM and native tests and a separate consumer build. Both Linux archives passed harness checks and a CLI smoke test that creates, lists and syncs an event through an echo provider. |
 
 ## Findings from raw data
 
@@ -64,9 +79,9 @@ The raw runner gives both implementations ICS, nanosecond file mtimes, known IDs
 
 The tests caught a spurious create on the 23-hour day in Stockholm. Each all-day occurrence now ends at the appropriate local midnight. Tests cover the 25-hour day too, along with ambiguous and nonexistent times in Stockholm, New York and Lord Howe, and equivalence between stored zoned IDs and UTC. Other regressions included parameter order, alarm property order, end-zone changes and properties such as PRIORITY that Rust omits from its comparison. Structural round trips retain those properties.
 
-Six documents passed stable serialization and line-length checks. Five also preserved Rust’s parsed structure. For the sixth, Rust’s icalendar parser rejected a quoted, multi-value MEMBER parameter before and after serialization. [RFC 5545 section 3.2.11](../specs/rfc5545.txt) permits that form. Blood preserves it and tests the decoded list separately. The corpus includes nested alarms, VTIMEZONE, mixed line endings, UTF-8 folds and vendor properties. It is small and synthetic.
+Six documents passed stable serialization and line-length checks. Five also preserved Rust’s parsed structure. For the sixth, Rust’s icalendar parser rejected a quoted, multi-value MEMBER parameter before and after serialization. [RFC 5545 section 3.2.11](../specs/rfc5545.txt) permits that form. Blood preserves it and tests the decoded list separately. These six structural tests cover nested alarms, VTIMEZONE, mixed line endings, UTF-8 folds and vendor properties. The larger agenda comparison above exercises a separate read path.
 
-The independent [icalendar](icalendar/README.md) and [rrule](rrule/README.md) packages have no Caldir dependency. They handle content syntax and civil-day rules respectively. The event projection, identity, window policy and reminder interpretation live in the app. The timezone adapter uses the existing Blood time package with system TZif data. This avoided maintaining another timezone library.
+Three independent libraries handle [ICS syntax](icalendar/README.md), [civil recurrence](rrule/README.md) and [zone name normalization](tzid/README.md). Caldir owns event identity, window policy, durations and overrides. The Blood time package resolves TZif transitions. Agenda reads can repair broken lines and tolerate duplicate scalar properties. Writes and sync retain stricter document validation.
 
 ## Testing experience
 
@@ -104,6 +119,6 @@ With fresh local build directories, cached dependencies and the installed standa
 
 ## Release boundary
 
-The x86-64 musl archive ran natively. The ARM64 musl archive ran under QEMU. Both are statically linked and still require system zoneinfo for named zones. ARM64 macOS cross-linked to a Mach-O executable but has no runtime result. Intel macOS stopped at the missing Apple codesign tool. Windows linking with LLD lacked the Windows SDK and MSVC import libraries. The compiler, replay format, cross-linker flags and first-party dependencies are version-sensitive. Rerun all checks and test on native hosts before changing the pin.
+The x86-64 musl archive ran natively. The ARM64 musl archive ran under QEMU. Both are statically linked. The Linux CLI prefers system data and includes a fallback snapshot of 598 IANA zone names from the build host. The explicit-path harness uses system zoneinfo. ARM64 macOS cross-linked to a Mach-O executable but has no runtime result. Intel macOS stopped at the missing Apple codesign tool. Windows linking with LLD lacked the Windows SDK and MSVC import libraries. The compiler, replay format, cross-linker flags and first-party dependencies are version-sensitive. Rerun all checks and test on native hosts before changing the pin.
 
-Real accounts, provider credential stores, live updates, automatic recovery of uncertain pushes and coordination with simultaneous Rust writers remain unverified. The raw projection supports years 1700–2200 and a bounded recurrence subset. Unsupported frequencies, BYSETPOS, PERIOD-valued RDATEs, Windows zone aliases and custom timezone definitions without system IANA data remain gaps. Rust has broader normalization, fallback behavior and a bundled timezone database. The content library preserves unknown syntax without attempting full schema validation. The release decision applies to the offline evaluation only.
+Real accounts, provider credential stores, live updates, automatic recovery of uncertain pushes and coordination with simultaneous Rust writers remain unverified. The raw projection supports years 1700–2200. The CLI follows Rust’s 50,000 occurrence cap, master-only fallback for minutely, secondly and unparseable rules, and omission of PERIOD-valued RDATEs. Neither reader interprets arbitrary custom VTIMEZONE rules. Unrecognized zone labels retain their text and use local time. The comparisons establish agreement for the tested outputs and windows. They do not establish complete RFC conformance, every historical timezone transition, byte-identical ICS rewrites or production safety.

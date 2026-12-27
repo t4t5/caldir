@@ -5,7 +5,7 @@ mkdir -p ../target
 scratch=$(mktemp -d "$PWD/../target/consumer.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 for archive in "$@"; do tar -xzf "$archive" -C "$scratch"; done
-for package in icalendar rrule; do
+for package in icalendar rrule tzid; do
     if (( $# == 0 )); then cp -R "$package" "$scratch/$package"; fi
     (
         cd "$scratch/$package"
@@ -19,7 +19,7 @@ cp experiments/consumer.blood.in "$scratch/consumer/main.blood"
 cd "$scratch"
 cat > workspace.blood <<'WORKSPACE'
 Workspace {
-    members: ["consumer", "icalendar", "rrule"]
+    members: ["consumer", "icalendar", "rrule", "tzid"]
     toolchain: "0.0.24"
 }
 WORKSPACE
@@ -27,7 +27,7 @@ cat > consumer/package.blood <<'PACKAGE'
 Package {
     name: "consumer"
     entry: "consumer.main"
-    deps: [Dep { name: "icalendar", caps: [] }, Dep { name: "rrule", caps: [] }]
+    deps: [Dep { name: "icalendar", caps: [] }, Dep { name: "tzid", caps: [] }, Dep { name: "rrule", caps: [] }]
     caps: [.Stdio]
 }
 PACKAGE

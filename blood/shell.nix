@@ -1,4 +1,4 @@
-{ pkgs ? import <nixpkgs> { }, cross ? false }:
+{ pkgs ? import <nixpkgs> { }, cross ? false, corpus ? false }:
 let
   sysroot = pkgs.runCommand "blood-musl-sysroot" { } ''
     mkdir -p $out/usr/lib
@@ -32,4 +32,16 @@ pkgs.mkShell {
   BLOOD_NOTICES = "${blood}/share/blood";
   MUSL_COPYRIGHT = if cross then "${pkgs.zig}/lib/zig/libc/musl/COPYRIGHT" else "";
   BLOOD_CC = "${pkgs.clang}/bin/clang";
+  CALDIR_ICAL_FIXTURES = if corpus then pkgs.fetchFromGitHub {
+    owner = "collective";
+    repo = "icalendar";
+    tag = "v6.3.2";
+    hash = "sha256-EnG6zPaKKTgLw2DxWOyBkxlFuqtURpBlxy1aoZjX/TQ=";
+  } else "";
+  CALDIR_REC_FIXTURES = if corpus then pkgs.fetchFromGitHub {
+    owner = "niccokunzmann";
+    repo = "python-recurring-ical-events";
+    tag = "v3.9.0";
+    hash = "sha256-hBZg1u6JtWGC+l1D1M18al6OQ298Z76tkiqYrBQYIzQ=";
+  } else "";
 }

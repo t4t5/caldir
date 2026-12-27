@@ -46,7 +46,7 @@ fn compact_time(seconds: i64) -> str {
 }
 
 fn current_zone_name() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, SyncError } {
-    if std.sys.Env.var("TZ") is .Some(name) && name != "" { return name.clone() }
+    if std.sys.Env.var("TZ") is .Some(name) && name != "" { return tzid.normalize(name) }
     let link = std.sys.Fs.read_link("/etc/localtime") ?? ""
     let parts = std.text.split(link, "zoneinfo/")
     if parts.len() == 2 { return parts[1].clone() }

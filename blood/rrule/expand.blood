@@ -1,0 +1,217 @@
+namespace rrule
+
+fn floor_day(t: i64) -> i64 { (t - ((t % 86400 + 86400) % 86400)) / 86400 }
+
+fn week_begin(day: i64, wkst: i64) -> i64 { day - (weekday_index(day) + 7 - wkst) % 7 }
+
+fn january(year: i32) -> i64 {
+    std.time.days_from_civil(std.time.Date { year, month: 1, day: 1 })
+}
+
+// The week containing January 4 is always week one.
+fn week_matches(rule: Rule, date: std.time.Date, current: i64) -> bool {
+    let year = date.year
+    let start = week_begin(january(year) + 3, rule.week_start)
+    let end = week_begin(january(year + 1) + 3, rule.week_start)
+    if current < start {
+        end = start
+        start = week_begin(january(year - 1) + 3, rule.week_start)
+        // The reference counts a leading partial week using this year's length.
+        if rule.compat && start > january(year - 1) {
+            let previous = 52 + ((january(year + 1) - end) % 7) / 4
+            return rule.weeks.contains(-1) || rule.weeks.contains(previous)
+        }
+    } else if current >= end {
+        if rule.compat { return rule.weeks.contains(1) }
+        start = end
+        end = week_begin(january(year + 2) + 3, rule.week_start)
+    }
+    rule.weeks.contains((current - start) / 7 + 1) || rule.weeks.contains(-((end - current + 6) / 7))
+}
+
+fn matches(rule: Rule, start: std.time.Date, current: i64) -> bool {
+    let date = std.time.civil_from_days(current)
+    if rule.months.len() > 0 && !rule.months.contains(date.month.to_i64()) { return false }
+    if rule.weeks.len() > 0 && !week_matches(rule, date, current) { return false }
+    if rule.year_days.len() > 0 && !rule.year_days.contains(current - january(date.year) + 1) &&
+        !rule.year_days.contains(current - january(date.year + 1)) { return false }
+    let day = date.day.to_i64()
+    let remaining = std.time.days_in_month(date.year, date.month).to_i64() - day
+    if rule.month_days.len() > 0 && !rule.month_days.contains(day) &&
+        !rule.month_days.contains(-remaining - 1) { return false }
+    if rule.days.len() > 0 {
+        if rule.frequency == "YEARLY" && rule.months.len() == 0 {
+            day = current - january(date.year) + 1
+            remaining = january(date.year + 1) - current - 1
+        }
+        let plain = false
+        let ordinal = false
+        let match_plain = false
+        let match_ordinal = false
+        for d in rule.days {
+            if d.ordinal == 0 { plain = true } else { ordinal = true }
+            if d.index != weekday_index(current) { continue }
+            if d.ordinal == 0 { match_plain = true }
+            if d.ordinal == (day - 1) / 7 + 1 || d.ordinal == -(remaining / 7) - 1 { match_ordinal = true }
+        }
+        if rule.compat && plain && ordinal { return match_plain && match_ordinal }
+        return match_plain || match_ordinal
+    }
+    if rule.frequency == "WEEKLY" { return weekday_index(current) == weekday_index(std.time.days_from_civil(start)) }
+    if rule.month_days.len() == 0 && rule.weeks.len() == 0 && rule.year_days.len() == 0 {
+        if rule.frequency == "YEARLY" && rule.months.len() == 0 && date.month != start.month { return false }
+        if rule.frequency is "MONTHLY" | "YEARLY" { return date.day == start.day }
+    }
+    true
+}
+
+struct Bucket { days: Vec<i64>, hours: Vec<i64>, minutes: Vec<i64>, seconds: Vec<i64> }
+
+fn choices(values: Vec<i64>, default_value: i64) -> Vec<i64> {
+    if values.len() == 0 { [default_value].to_vec() } else { values.clone() }
+}
+
+// Index the Cartesian product directly, even for BYSETPOS=-1 on a dense year.
+fn at_index(b: Bucket, i: u64) -> i64 {
+    let m = i / b.seconds.len()
+    let h = m / b.minutes.len()
+    b.days[h / b.hours.len()] * 86400 + b.hours[h % b.hours.len()] * 3600 +
+        b.minutes[m % b.minutes.len()] * 60 + b.seconds[i % b.seconds.len()]
+}
+
+fn lower_bound(b: Bucket, n: u64, wall: i64) -> u64 {
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if at_index(b, mid) < wall { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+struct Search {
+    start: i64, first: i64, last: i64, limit: u64, remaining: u64, result: Vec<i64>
+}
+
+fn select_times(mut q: Search, b: Bucket, positions: Vec<i64>) -> bool {
+    let n = b.days.len() * b.hours.len() * b.minutes.len() * b.seconds.len()
+    if n == 0 { return false }
+    if positions.len() > 0 {
+        let indices: Vec<u64> = Vec.new()
+        for pos in positions {
+            let index = if pos < 0 { n.to_i64() + pos } else { pos - 1 }
+            if index >= 0 && index < n.to_i64() && !indices.contains(index.to_u64()) { indices.push(index.to_u64()) }
+        }
+        indices.sort()
+        for index in indices {
+            let wall = at_index(b, index)
+            if wall < q.start { continue }
+            if wall > q.last { return true }
+            if wall >= q.first { q.result.push(wall) }
+            q.remaining = q.remaining - 1
+            if q.remaining == 0 || q.result.len() >= q.limit { return true }
+        }
+        return false
+    }
+    let begin = lower_bound(b, n, q.start)
+    let stop = if n - begin > q.remaining { begin + q.remaining } else { n }
+    let i = lower_bound(b, n, q.first)
+    if i < begin { i = begin }
+    while i < stop {
+        let wall = at_index(b, i)
+        if wall > q.last { return true }
+        q.result.push(wall)
+        if q.result.len() >= q.limit { return true }
+        i = i + 1
+    }
+    q.remaining = q.remaining - (stop - begin)
+    q.remaining == 0
+}
+
+/// Inclusive civil seconds since 1970-01-01. Resolve zones and UTC UNTIL before calling.
+pub fn wall_times(rule: Rule, start: i64, first: i64, last: i64, limit: u64) -> Vec<i64> fails { Invalid } {
+    let q = Search { start, first, last, limit, remaining: rule.count ?? 18446744073709551615, result: Vec.new() }
+    if rule.interval < 1 || rule.interval > 1000 || q.remaining == 0 { fail Invalid { reason: "Invalid rule bounds" } }
+    if rule.until is .Some(value) {
+        if value.len() != 8 { fail Invalid { reason: "Resolve UNTIL date-time before searching" } }
+        let through = std.time.days_from_civil(until_date(value)?) * 86400 + 86399
+        if through < q.last { q.last = through }
+    }
+    if q.last < start || q.last < first || limit == 0 { return q.result }
+    if start < -62135596800 || q.last > 253402300799 { fail Invalid { reason: "Date outside 0001–9999" } }
+    let origin = floor_day(start)
+    let final_day = floor_day(q.last)
+    if final_day - origin > 220000 { fail Invalid { reason: "Search exceeds 220000 days" } }
+    let model = std.time.civil_from_days(origin)
+    let clock = start - origin * 86400
+    let b = Bucket { days: Vec.new(), hours: choices(rule.hours, clock / 3600),
+        minutes: choices(rule.minutes, clock / 60 % 60), seconds: choices(rule.seconds, clock % 60) }
+    let day = match rule.frequency {
+        "YEARLY" => january(model.year),
+        "MONTHLY" => origin - model.day.to_i64() + 1,
+        "WEEKLY" => week_begin(origin, rule.week_start),
+        _ => origin
+    }
+    if rule.count is .None && first > start && (rule.frequency is "HOURLY" | "DAILY") {
+        let step = if rule.frequency == "DAILY" { rule.interval } else { 1 }
+        day = origin + (floor_day(first) - origin) / step * step
+    }
+    while day <= final_day {
+        let date = std.time.civil_from_days(day)
+        if rule.frequency == "HOURLY" {
+            if matches(rule, model, day) {
+                b.days = [day].to_vec()
+                for hour in 0..24 {
+                    let delta = (day - origin) * 24 + hour.to_i64() - clock / 3600
+                    if delta < 0 || delta % rule.interval != 0 { continue }
+                    if rule.hours.len() > 0 && !rule.hours.contains(hour.to_i64()) { continue }
+                    b.hours = [hour.to_i64()].to_vec()
+                    if select_times(mut q, b, rule.positions) { return q.result }
+                }
+            }
+            day = day + 1
+            continue
+        }
+        let length = match rule.frequency {
+            "YEARLY" => january(date.year + 1) - day,
+            "MONTHLY" => std.time.days_in_month(date.year, date.month).to_i64(),
+            "WEEKLY" => 7,
+            _ => 1
+        }
+        b.days.clear()
+        let d = day
+        while d < day + length {
+            if matches(rule, model, d) { b.days.push(d) }
+            d = d + 1
+        }
+        if select_times(mut q, b, rule.positions) { break }
+        if rule.frequency == "YEARLY" { day = january(date.year + rule.interval.to_i32()) }
+        else if rule.frequency == "MONTHLY" {
+            let month = date.month.to_i64() - 1 + rule.interval
+            let next = (month % 12 + 1).to_u8()
+            if next < 1 || next > 12 { fail Invalid { reason: "Month outside range" } }
+            day = std.time.days_from_civil(std.time.Date {
+                year: date.year + (month / 12).to_i32(), month: next, day: 1 })
+        } else { day = day + length * rule.interval }
+    }
+    q.result
+}
+
+pub fn dates(rule: Rule, start: std.time.Date, first: std.time.Date, last: std.time.Date) -> Vec<std.time.Date> fails { Invalid } {
+    if rule.frequency == "HOURLY" || rule.hours.len() + rule.minutes.len() + rule.seconds.len() > 0 {
+        fail Invalid { reason: "Use wall_times for clock rules" }
+    }
+    let result: Vec<std.time.Date> = Vec.new()
+    let times = wall_times(rule, std.time.days_from_civil(start) * 86400,
+        std.time.days_from_civil(first) * 86400, std.time.days_from_civil(last) * 86400, 220001)?
+    for t in times { result.push(std.time.civil_from_days(floor_day(t))) }
+    result
+}
+
+pub fn any_day(rule: Rule, start: std.time.Date, last: std.time.Date,
+               accept: std.time.Date -> bool from { accept }) -> bool fails { Invalid } {
+    for date in dates(rule, start, start, last)? {
+        if accept(date) { return true }
+    }
+    false
+}

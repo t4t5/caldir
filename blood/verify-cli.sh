@@ -28,3 +28,7 @@ PY
 cargo test --locked --manifest-path "$scratch/Cargo.toml" -p caldir-cli --test new_command --test error_reporting
 export CALDIR_UTC_REF="$PWD/target/debug/caldir-utc"
 python3 -B blood/cli_tests.py
+python3 -B blood/calendar_corpus.py
+if [[ -n ${CALDIR_ICAL_FIXTURES:-} || -n ${CALDIR_REC_FIXTURES:-} ]]; then
+    python3 -B blood/calendar_corpus.py "${CALDIR_ICAL_FIXTURES:?}" "${CALDIR_REC_FIXTURES:?}"
+fi

@@ -22,9 +22,20 @@ nix-shell blood/shell.nix --run 'bash blood/build-cli.sh'
 nix-shell blood/shell.nix --run 'bash blood/verify-cli.sh'
 ```
 
-The first command builds `target/blood-cli/caldir`. [The build script](build-cli.sh) uses Python and the Rust CLI to embed the version, help text and five completion scripts in a temporary Blood entry point. The executable handles commands in Blood without running the Rust CLI or Python. Providers remain separate programs on PATH. Set `TZ` to an IANA zone when the local zone cannot be identified. Named zones require system zoneinfo.
+The first command builds `target/blood-cli/caldir`. [The build script](build-cli.sh) uses Python and the Rust CLI to embed the version, help text and five completion scripts in a temporary Blood entry point. The executable handles commands in Blood without running the Rust CLI or Python. Providers remain separate programs on PATH. Set `TZ` to an IANA zone when the local zone cannot be identified. The Linux CLI uses system zoneinfo first and embeds the build host's IANA files as a fallback. The build requires zoneinfo under `/etc/zoneinfo` or `/usr/share/zoneinfo`. The explicit-path harness reads system data only.
 
 The second command rebuilds the CLI and runs the focused integration suite, including a loopback listener for simulated provider sign-in. The full verification above includes this suite. No account is required. Do not run `update` on the experimental installation. It uses curl, tar and gzip to install upstream releases, which currently replace the Blood binary with Rust. The tests substitute a local archive and a temporary installation.
+
+## Recurrence and timezone comparison
+
+The default verification runs the generated comparisons. Enable the public fixture tests with the following command.
+
+```sh
+export NIX_CONFIG='extra-experimental-features = nix-command flakes'
+nix-shell blood/shell.nix --arg corpus true --run 'bash blood/verify.sh'
+```
+
+Nix fetches hash-pinned test data from [icalendar 6.3.2](https://github.com/collective/icalendar/tree/v6.3.2) and [recurring-ical-events 3.9.0](https://github.com/niccokunzmann/python-recurring-ical-events/tree/v3.9.0). The tests read ICS files offline and never execute upstream package code. [calendar_corpus.py](calendar_corpus.py) uses temporary calendar directories and the UTC Rust reference. It writes comparison reports under `target/blood-*-differences.json` and lists shared rejections in `target/blood-fixtures-rejected.json`. See [evaluation results and limits](EVALUATION.md#recurrence-and-timezone-comparison).
 
 ## Explicit-path fixture harness
 
@@ -97,7 +108,7 @@ nix-shell blood/shell.nix --run 'bash blood/package.sh'
 
 `cross.sh` builds static Linux binaries for x86-64 and ARM64 and runs the ARM64 checks under QEMU. It compares harness output and exercises import, push, event creation, JSON output and sync through a local echo provider. The optional cross shell may build a musl sysroot on first use. Linux archives include fixtures and notices. Provider executables ship separately.
 
-`package.sh` creates versioned MIT source archives for [icalendar](icalendar/README.md) and [rrule](rrule/README.md), extracts each into a clean directory, runs its tests and builds [a separate consumer](experiments/consumer.blood.in) against both. Archives and checksum lists live under `target/blood-dist/`. Each library directory can be tagged in its own Git repository or consumed as a workspace member. The scripts never publish.
+`package.sh` creates versioned MIT source archives for [icalendar](icalendar/README.md), [rrule](rrule/README.md) and [tzid](tzid/README.md), extracts each into a clean directory, runs its tests and builds [a separate consumer](experiments/consumer.blood.in) against all three. Archives and checksum lists live under `target/blood-dist/`. Each library directory can be tagged in its own Git repository or consumed as a workspace member. The scripts never publish.
 
 ## Reproduce the deliberate failure
 

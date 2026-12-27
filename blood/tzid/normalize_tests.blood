@@ -1,0 +1,27 @@
+namespace tzid
+
+test "windows labels and registry names" {
+    assert normalize("Eastern Standard Time") == "America/New_York"
+    assert normalize("(UTC+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna") == "Europe/Berlin"
+    assert normalize("/mozilla.org/20070129_1/Europe/Berlin") == "Europe/Berlin"
+    assert normalize("europe/stockholm") == "Europe/Stockholm"
+    assert to_windows("Europe/Berlin") == .Some("W. Europe Standard Time")
+}
+
+test "fixed offsets use reversed Etc signs" {
+    assert normalize("GMT+0100") == "Etc/GMT-1"
+    assert normalize("GMT-0500") == "Etc/GMT+5"
+    assert normalize("UTC+0000") == "Etc/GMT"
+    assert normalize("GMT+0530") == "GMT+0530"
+    assert fixed_seconds("UTC+5:30") == .Some(19800)
+    assert fixed_seconds("GMT-1300") == .Some(-46800)
+    assert fixed_seconds("UTC+9960") is .None
+    assert fixed_seconds("GMT+éé") is .None
+}
+
+test "unknown names are preserved without becoming IANA names" {
+    assert normalize("/Europe/CUSTOM") == "/Europe/CUSTOM"
+    assert iana_name("/Europe/CUSTOM") is .None
+    assert iana_name("../UTC") is .None
+    assert normalize("tzone://Microsoft/Custom") == "tzone://Microsoft/Custom"
+}

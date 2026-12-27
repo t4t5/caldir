@@ -93,9 +93,7 @@ fn document(bytes: [u8], path: str, modified: Option<Timestamp>, window: Option<
             for part in child.entries {
                 if part is .Property(prop) {
                     if prop.name == "RECURRENCE-ID" {
-                        let rid = if tzid(prop.parameters)? is .Some(zone) {
-                            "TZID=$zone:${prop.value}"
-                        } else { prop.value.clone() }
+                        let rid = recurrence_label(prop, zones)?
                         key = "${key}__$rid"
                     }
                     if prop.name == "DTSTART" && !item.event.recurring {

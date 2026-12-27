@@ -4,7 +4,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 dist=$PWD/../target/blood-dist
 mkdir -p "$dist"
 archives=()
-for package in icalendar rrule; do
+for package in icalendar rrule tzid; do
     version=$(awk -F'"' '/version:/ {print $2}' "$package/package.blood")
     [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
     archive="$package-$version.tar.gz"
@@ -12,7 +12,7 @@ for package in icalendar rrule; do
         -cf - "$package"/{LICENSE,README.md,*.blood} | gzip -n > "$dist/$archive"
     archives+=("$archive")
 done
-bash check-packages.sh "$dist/${archives[0]}" "$dist/${archives[1]}"
+bash check-packages.sh "${archives[@]/#/$dist/}"
 cd "$dist"
 sha256sum "${archives[@]}" > SHA256SUMS
 sha256sum -c SHA256SUMS

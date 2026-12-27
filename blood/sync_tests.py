@@ -178,6 +178,20 @@ class Sync(unittest.TestCase):
         self.assertEqual(self.known(), [canonical])
         self.idle()
 
+    def test_windows_recurrence_labels_do_not_turn_legacy_history_into_deletes(self):
+        self.state.mkdir()
+        old = "series__TZID=Eastern Standard Time:20260110T040000"
+        (self.state / "known_event_ids").write_text(old)
+        remote = self.remote / "changed.ics"
+        remote.write_text(event("series", "Moved", "RECURRENCE-ID:20260110T090000Z"))
+        report = self.sync("status")
+        self.assertEqual(report["outgoing"], [])
+        self.assertEqual(report["incoming"][0]["action"], "create")
+        self.assertEqual(self.sync("push")["applied"], 0)
+        self.assertTrue(remote.exists())
+        self.assertEqual(self.sync("pull")["applied"], 1)
+        self.idle()
+
     def test_recurring_series_and_cancellation(self):
         self.cli("import", self.remote, ROOT / "blood/fixtures/remote.ics")
         self.assertEqual(self.sync("pull")["applied"], 4)

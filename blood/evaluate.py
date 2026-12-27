@@ -87,6 +87,10 @@ def golden():
         ("Europe/Stockholm", "20261025T023000", "20261025T003000Z"),
         ("America/New_York", "20261101T013000", "20261101T053000Z"),
         ("Australia/Lord_Howe", "20261004T021500", "20261003T154500Z"),
+        ("Eastern Standard Time", "20261101T013000", "20261101T053000Z"),
+        ("GMT+0530", "20260110T143000", "20260110T090000Z"),
+        ("W. Europe Standard Time", "20261025T023000", "20261025T003000Z"),
+        ("/mozilla.org/20070129_1/Europe/Stockholm", "20260329T023000", "20260329T013000Z"),
     ]:
         case = snapshot("2026-01-01", "2027-01-01")
         prefix = "DTSTART:20260110T090000Z\nRECURRENCE-ID"
@@ -142,6 +146,17 @@ def recurrence_sweep(oracle):
         ("2024-01-31", "MONTHLY;BYMONTHDAY=-1"),
         ("2024-01-01", "YEARLY;BYMONTH=1,3,6;BYMONTHDAY=1"),
         ("2024-02-29", "YEARLY;BYMONTH=2;BYMONTHDAY=-1"),
+        ("2024-01-01", "HOURLY;INTERVAL=26;COUNT=227"),
+        ("2024-01-01", "HOURLY;BYHOUR=9,12;BYMINUTE=0,45;BYSETPOS=-1;COUNT=150"),
+        ("2024-01-01", "DAILY;INTERVAL=7;BYHOUR=9,12;BYMINUTE=0,15;BYSECOND=0,30;COUNT=85"),
+        ("2024-01-01", "WEEKLY;BYDAY=MO,WE,FR;BYSETPOS=1,-1"),
+        ("2024-01-31", "MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1"),
+        ("2024-01-31", "MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=1,-1"),
+        ("2024-01-01", "YEARLY;BYYEARDAY=1,59,60,-2,-1"),
+        ("2024-01-01", "YEARLY;BYWEEKNO=1,2,-1;BYDAY=MO,WE"),
+        ("2024-01-01", "YEARLY;BYDAY=1MO,20FR,-1SU"),
+        ("2024-01-01", "MINUTELY;COUNT=20"),
+        ("2024-01-01", "SECONDLY;COUNT=20"),
     ]
     for start, rule in patterns:
         event = ics("sweep", f"DTSTART:{start.replace('-', '')}T090000Z\nRRULE:FREQ={rule}")
@@ -170,6 +185,34 @@ def local_day(zone):
             case["window"]["local_zone"] = zone
             case["local"] = [file(ics("a", fields))]
             yield case
+
+
+def transitions(oracle):
+    total = 0
+    for zone, day in [("Europe/Stockholm", "2026-03-29"), ("Europe/Stockholm", "2026-10-25"),
+                      ("America/New_York", "2026-03-08"), ("America/New_York", "2026-11-01"),
+                      ("Australia/Lord_Howe", "2026-04-05"), ("Australia/Lord_Howe", "2026-10-04"),
+                      ("Pacific/Apia", "2011-12-30")]:
+        origin = date.fromisoformat(day) - timedelta(days=1)
+        patterns = [
+            f"DTSTART;VALUE=DATE:{origin:%Y%m%d}\nRRULE:FREQ=DAILY;COUNT=4",
+            f"DTSTART:{origin:%Y%m%d}T023000\nRRULE:FREQ=DAILY;COUNT=4\nDURATION:PT45M",
+            f"DTSTART:{origin:%Y%m%d}T014500\nRRULE:FREQ=DAILY;COUNT=4\nDURATION:PT10M",
+            f"DTSTART:{origin:%Y%m%d}T021500\nRRULE:FREQ=DAILY;COUNT=4\nDURATION:PT10M",
+            f"DTSTART;TZID={zone}:{origin:%Y%m%d}T013000\nRRULE:FREQ=DAILY;COUNT=4\nDURATION:PT45M",
+            f"DTSTART;TZID={zone}:{origin:%Y%m%d}T003000\nRRULE:FREQ=HOURLY;COUNT=80\nDURATION:PT10M",
+            f"DTSTART;TZID={zone}:{origin:%Y%m%d}T020000\nRRULE:FREQ=DAILY;COUNT=4\nDURATION:P1D",
+        ]
+        cases = []
+        for minutes in range(-14 * 60, 17 * 60, 15):
+            case = snapshot(day, (date.fromisoformat(day) + timedelta(days=1)).isoformat())
+            case["window"].update(local_zone=zone, to=case["window"]["from"] + minutes * 60 + 60)
+            case["window"]["from"] += minutes * 60
+            case["local"] = [file(ics(str(i), fields)) for i, fields in enumerate(patterns)]
+            cases.append(case)
+        compare(oracle, cases, zone)
+        total += len(cases)
+    print(f"{total} transition windows matched Rust")
 
 
 def compare(oracle, cases, tz="UTC"):
@@ -299,8 +342,8 @@ def rejected_snapshots():
     fields = [
         "DTSTART:20260110T090000Z\nDTEND:20260109T090000Z",
         "DTSTART:20260110T090000Z\nDTEND:20260110T093000Z\nDURATION:PT30M",
-        "DTSTART:20260110T090000Z\nRRULE:FREQ=HOURLY\nRDATE:20260110T100000Z",
-        "DTSTART;TZID=Missing/Zone:20260110T090000",
+        "DTSTART:20260110T090000Z\nRRULE:FREQ=DAILY\nRRULE:FREQ=HOURLY",
+        "DTSTART;TZID=UTC:20260110T090000Z",
         "DTSTART;TZID=../bad:20260110T090000",
         "DTSTART:20260110T090000Z\nUID:second",
         "DTSTART:20260110T090000Z\nDURATION:-P1D",
@@ -365,6 +408,7 @@ def main():
     compare(oracle, local_cases, zone)
     print(f"{len(cases) + len(local_cases)} raw diff cases passed")
     recurrence_sweep(oracle)
+    transitions(oracle)
     simulate(oracle, args.seeds)
 
 

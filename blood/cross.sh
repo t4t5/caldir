@@ -38,7 +38,7 @@ for arch in x86_64 aarch64; do
     cat > "$dir/README.md" <<'README'
 # Caldir Blood offline evaluation
 
-This experimental CLI requires Linux and system IANA zoneinfo. Use only with disposable fixtures. Import, pull and push can change files and push can change remote events. The provider commands require a separate executable on PATH. No provider is bundled. The caldir binary reads the standard config. Its update command installs upstream releases, which currently ship the Rust CLI. The caldir-blood binary is the explicit-path test harness.
+This experimental CLI requires Linux. Use only with disposable fixtures. Import, pull and push can change files and push can change remote events. The provider commands require a separate executable on PATH. No provider is bundled. The caldir binary reads the standard config and includes a fallback snapshot of IANA zoneinfo. Its update command installs upstream releases, which currently ship the Rust CLI. The caldir-blood binary is the explicit-path test harness and uses system zoneinfo.
 
 ```sh
 ./caldir-blood list fixtures/complex.ics
@@ -73,6 +73,20 @@ README
             jq -e 'length == 1 and .[0].title == "Example"' >/dev/null
         "${runner[@]}" "$dir/caldir" sync -c work --from 2026-01-01 --to 2026-01-31 | grep -q 'Pushed: 1 created'
         test "$(find "$HOME/caldir/work/.caldir/state/bases" -name '*.ics' | wc -l)" -eq 1
+        cat > "$HOME/caldir/work/weekday.ics" <<'ICS'
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:Caldir test
+BEGIN:VEVENT
+UID:last-weekday
+DTSTAMP:20260101T000000Z
+DTSTART;TZID=Eastern Standard Time:20260130T090000
+RRULE:FREQ=MONTHLY;COUNT=3;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1
+END:VEVENT
+END:VCALENDAR
+ICS
+        "${runner[@]}" "$dir/caldir" events --json --from 2026-02-01 --to 2026-03-31 |
+            jq -e 'map(.start) == ["2026-02-27T09:00:00-05:00","2026-03-31T09:00:00-04:00"]' >/dev/null
     )
     tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$work" -cf - "$name" |
         gzip -n > "$dist/$name.tar.gz"

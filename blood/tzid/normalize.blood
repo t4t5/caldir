@@ -1,0 +1,56 @@
+namespace tzid
+
+fn digits(s: str) -> Option<i64> {
+    for b in s.chars() { if b < 48 || b > 57 { return .None } }
+    let n = std.num.parse_i64(s) ?? -1
+    if n < 0 { return .None }
+    .Some(n)
+}
+
+/// East-positive seconds for GMT and UTC offset labels.
+pub fn fixed_seconds(name: str) -> Option<i64> {
+    if name.len() < 5 || name.len() > 9 || !(name.starts_with("UTC") || name.starts_with("GMT")) { return .None }
+    if !std.bytes.is_ascii(name) || !(name.byte(3) is 43 | 45) { return .None }
+    let digits_text = name[4..name.len()]
+    let n = digits_text.len()
+    let size = if n <= 2 { n } else if n == 4 && !digits_text.contains(":") { 2 }
+               else if (n == 4 || n == 5) && digits_text.byte(n - 3) == 58 { n - 3 } else { return .None }
+    let .Some(h) = digits(digits_text[0..size]) else { return .None }
+    let minutes: i64 = 0
+    if n > 2 {
+        let .Some(m) = digits(digits_text[n - 2..n]) else { return .None }
+        minutes = m
+    }
+    if h > 23 || minutes > 59 { return .None }
+    let sign: i64 = if name.byte(3) == 43 { 1 } else { -1 }
+    .Some(sign * (h * 3600 + minutes * 60))
+}
+
+fn lookup(value: str) -> Option<str> {
+    if iana_name(value) is .Some(name) { return .Some(name.clone()) }
+    if from_windows(value) is .Some(name) { return .Some(name.clone()) }
+    if fixed_seconds(value) is .Some(offset) {
+        let h = offset / 3600
+        if offset % 3600 != 0 || h < -12 || h > 14 { return .Some(value.clone()) }
+        if h == 0 { return .Some("Etc/GMT") }
+        if h < 0 { return .Some("Etc/GMT+${-h}") }
+        return .Some("Etc/GMT-$h")
+    }
+    .None
+}
+
+/// Preserve unknown labels and offsets that require a date-time to convert to UTC.
+pub fn normalize(value: str) -> str {
+    if value.len() > 1024 { return value.clone() }
+    if value.starts_with("/") {
+        let pos: u64 = 0
+        while pos < value.len() {
+            if value.byte(pos) == 47 && pos + 1 < value.len() {
+                if lookup(value[pos + 1..value.len()].clone()) is .Some(name) { return name.clone() }
+            }
+            pos = pos + 1
+        }
+        return value.clone()
+    }
+    lookup(value) ?? value.clone()
+}

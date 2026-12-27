@@ -43,7 +43,7 @@ fn text_value(input: str) -> str fails { InvalidIcs } {
 struct Projection { item: ListedEvent, schedule: Schedule }
 
 fn project_event(component: icalendar.Component, mtime: Option<Timestamp>,
-                 zones: Map<str, time.TimeZone>, window: Option<Window>) -> Projection
+                 zones: Map<str, time.TimeZone>, window: Option<Window>, reading: bool) -> Projection
     fails { InvalidIcs, std.Malformed, std.Overflow } {
     let fields: Vec<str> = Vec.new()
     let attendees: u64 = 0
@@ -54,8 +54,9 @@ fn project_event(component: icalendar.Component, mtime: Option<Timestamp>,
     let visibility: Option<str> = .None
     let modified: Option<Timestamp> = .None
     let sequence: i32 = 0
+    let raw_rule: Option<str> = .None
     let cancelled = false
-    let schedule = Schedule { added: Vec.new(), removed: Set.new() }
+    let schedule = Schedule { added: Vec.new(), removed: Vec.new() }
     let seen: Set<str> = Set.new()
 
     for entry in component.entries {
@@ -72,7 +73,8 @@ fn project_event(component: icalendar.Component, mtime: Option<Timestamp>,
                     "DTSTART" => {
                         start = value.clone()
                         let date = date_value(value, prop.parameters, zones)?
-                        fields.push("DTSTART:${date.kind}:$value")
+                        if date.kind == "UTC" { start = date.key.clone() }
+                        fields.push("DTSTART:${date.kind}:$start")
                         schedule.start = .Some(date)
                         continue
                     },
@@ -121,14 +123,12 @@ fn project_event(component: icalendar.Component, mtime: Option<Timestamp>,
                     },
                     "CLASS" => {
                         let class = std.text.ascii_lower_str(value)
-                        if !(class is "public" | "private" | "confidential") {
-                            fail InvalidIcs { message: "Unsupported CLASS" }
-                        }
+                        if !(class is "public" | "private" | "confidential") { continue }
                         visibility = .Some(class)
                         continue
                     },
                     "LAST-MODIFIED" => {
-                        modified = .Some(utc_timestamp(value)?)
+                        if value.ends_with("Z") { modified = .Some(utc_timestamp(value)?) }
                         continue
                     },
                     "SEQUENCE" => {
@@ -141,21 +141,17 @@ fn project_event(component: icalendar.Component, mtime: Option<Timestamp>,
                         cancelled = std.text.eq_ignore_ascii_case(value, "CANCELLED")
                     },
                     "TRANSP" if std.text.eq_ignore_ascii_case(value, "OPAQUE") => { continue },
-                    "RRULE" => {
-                        let rule = rrule.parse(value) catch {
-                            rrule.Invalid { reason } => fail InvalidIcs { message: reason }
-                        }
-                        schedule.rule = .Some(rule)
-                    },
+                    "RRULE" => { raw_rule = .Some(value.clone()) },
                     "RDATE" | "EXDATE" => {
                         for item in std.text.split(value, ",") {
+                            if item == "" || (name == "RDATE" && item.contains("/")) { continue }
                             let date = date_value(item, prop.parameters, zones)?
                             if name == "RDATE" {
                                 schedule.added.push(date.clone())
                             } else {
-                                schedule.removed.insert(date.instant)
+                                schedule.removed.push(date.clone())
                             }
-                            fields.push("$name${prop.parameters}:$item")
+                            fields.push("$name:${date.kind}:${date.key}")
                         }
                         continue
                     },
@@ -172,7 +168,8 @@ fn project_event(component: icalendar.Component, mtime: Option<Timestamp>,
     }
     if uid == "" { fail InvalidIcs { message: "event is missing a UID" } }
     if start == "" { fail InvalidIcs { message: "event is missing a start time (DTSTART)" } }
-    let span = event_span(schedule)?
+    if raw_rule is .Some(raw) { schedule_rule(mut schedule, raw)? }
+    let span = event_span(schedule, reading)?
     if schedule.end is .Some(_) || schedule.duration is .Some(_) {
         let .Some(first) = schedule.start else { fail InvalidIcs { message: "Missing DTSTART" } }
         let kind = if schedule.end is .Some(end) { end.kind.clone() } else { first.kind.clone() }
@@ -184,7 +181,7 @@ fn project_event(component: icalendar.Component, mtime: Option<Timestamp>,
         content: std.text.join(fields, "\n"),
         visibility,
         cancelled,
-        recurring: schedule.rule is .Some(_),
+        recurring: schedule.rule is .Some(_) || schedule.fallback is .Some(_),
         in_window: match window {
             .Some(bounds) => in_window(schedule, span, bounds)?,
             .None => true
@@ -214,7 +211,7 @@ fn project(root: icalendar.Component, mtime: Option<Timestamp>, zones: Map<str, 
     let events: Vec<ListedEvent> = Vec.new()
     for entry in root.entries {
         if entry is .Component(child) && child.name == "VEVENT" {
-            events.push(project_event(child, mtime, zones, window)?.item.clone())
+            events.push(project_event(child, mtime, zones, window, false)?.item.clone())
         }
     }
     events
@@ -243,8 +240,10 @@ fn load_zones(root: icalendar.Component, mut zones: Map<str, time.TimeZone>)
         if entry is .Component(child) && child.name == "VEVENT" {
             for item in child.entries {
                 if item is .Property(prop) && prop.parameters != "" {
-                    if tzid(prop.parameters)? is .Some(name) && !zones.contains(name) {
-                        zones.insert(name.clone(), load_zone(name)?)
+                    if property_zone(prop.parameters)? is .Some(name) && !zones.contains(name) {
+                        if tzid.iana_name(name) is .Some(_) || tzid.fixed_seconds(name) is .Some(_) {
+                            zones.insert(name.clone(), load_zone(name)?)
+                        }
                     }
                 }
             }

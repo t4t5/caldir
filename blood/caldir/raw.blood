@@ -32,10 +32,13 @@ fn known_id(id: Identity) -> Identity needs { std.sys.Fs } fails { InvalidIcs, s
         let pair = std.text.split_once(text, ":") catch {
             std.NotFound => fail InvalidIcs { message: "Invalid stored recurrence ID" }
         }
-        let suffix = ";${pair.before}"
-        let .Some(name) = tzid(suffix)? else { fail InvalidIcs { message: "Missing TZID" } }
-        zones.insert(name.clone(), load_zone(name)?)
-        date_value(pair.after, suffix, zones)?
+        // Stored IDs already passed the ICS boundary. Only IANA names resolve here.
+        if pair.after.len() != 15 { fail InvalidIcs { message: "Invalid stored local time" } }
+        let label = pair.before[5..pair.before.len()]
+        if tzid.iana_name(label) is .Some(name) {
+            zones.insert(name.clone(), load_zone(name)?)
+            date_value(pair.after, ";TZID=$name", zones)?
+        } else { date_value(pair.after, "", zones)? }
     } else { date_value(text, "", zones)? }
     Identity { uid: id.uid.clone(), recurrence_id: .Some(value.key) }
 }

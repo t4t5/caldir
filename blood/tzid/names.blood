@@ -1,0 +1,1946 @@
+namespace tzid
+
+// IANA 2026e names and the CLDR mappings from Caldir.
+
+pub fn iana_name(key: str) -> Option<str> {
+    let normalized = std.text.ascii_lower_str(key)
+    if normalized == "" { return .None }
+    match normalized.byte(0) {
+        97 => iana_name_97(normalized),
+        98 => iana_name_98(normalized),
+        99 => iana_name_99(normalized),
+        101 => iana_name_101(normalized),
+        102 => iana_name_102(normalized),
+        103 => iana_name_103(normalized),
+        104 => iana_name_104(normalized),
+        105 => iana_name_105(normalized),
+        106 => iana_name_106(normalized),
+        107 => iana_name_107(normalized),
+        108 => iana_name_108(normalized),
+        109 => iana_name_109(normalized),
+        110 => iana_name_110(normalized),
+        112 => iana_name_112(normalized),
+        114 => iana_name_114(normalized),
+        115 => iana_name_115(normalized),
+        116 => iana_name_116(normalized),
+        117 => iana_name_117(normalized),
+        119 => iana_name_119(normalized),
+        122 => iana_name_122(normalized),
+        _ => .None
+    }
+}
+
+fn iana_name_97(key: str) -> Option<str> {
+    match key {
+        "africa/abidjan" => .Some("Africa/Abidjan"),
+        "africa/accra" => .Some("Africa/Accra"),
+        "africa/addis_ababa" => .Some("Africa/Addis_Ababa"),
+        "africa/algiers" => .Some("Africa/Algiers"),
+        "africa/asmara" => .Some("Africa/Asmara"),
+        "africa/asmera" => .Some("Africa/Asmera"),
+        "africa/bamako" => .Some("Africa/Bamako"),
+        "africa/bangui" => .Some("Africa/Bangui"),
+        "africa/banjul" => .Some("Africa/Banjul"),
+        "africa/bissau" => .Some("Africa/Bissau"),
+        "africa/blantyre" => .Some("Africa/Blantyre"),
+        "africa/brazzaville" => .Some("Africa/Brazzaville"),
+        "africa/bujumbura" => .Some("Africa/Bujumbura"),
+        "africa/cairo" => .Some("Africa/Cairo"),
+        "africa/casablanca" => .Some("Africa/Casablanca"),
+        "africa/ceuta" => .Some("Africa/Ceuta"),
+        "africa/conakry" => .Some("Africa/Conakry"),
+        "africa/dakar" => .Some("Africa/Dakar"),
+        "africa/dar_es_salaam" => .Some("Africa/Dar_es_Salaam"),
+        "africa/djibouti" => .Some("Africa/Djibouti"),
+        "africa/douala" => .Some("Africa/Douala"),
+        "africa/el_aaiun" => .Some("Africa/El_Aaiun"),
+        "africa/freetown" => .Some("Africa/Freetown"),
+        "africa/gaborone" => .Some("Africa/Gaborone"),
+        "africa/harare" => .Some("Africa/Harare"),
+        "africa/johannesburg" => .Some("Africa/Johannesburg"),
+        "africa/juba" => .Some("Africa/Juba"),
+        "africa/kampala" => .Some("Africa/Kampala"),
+        "africa/khartoum" => .Some("Africa/Khartoum"),
+        "africa/kigali" => .Some("Africa/Kigali"),
+        "africa/kinshasa" => .Some("Africa/Kinshasa"),
+        "africa/lagos" => .Some("Africa/Lagos"),
+        "africa/libreville" => .Some("Africa/Libreville"),
+        "africa/lome" => .Some("Africa/Lome"),
+        "africa/luanda" => .Some("Africa/Luanda"),
+        "africa/lubumbashi" => .Some("Africa/Lubumbashi"),
+        "africa/lusaka" => .Some("Africa/Lusaka"),
+        "africa/malabo" => .Some("Africa/Malabo"),
+        "africa/maputo" => .Some("Africa/Maputo"),
+        "africa/maseru" => .Some("Africa/Maseru"),
+        "africa/mbabane" => .Some("Africa/Mbabane"),
+        "africa/mogadishu" => .Some("Africa/Mogadishu"),
+        "africa/monrovia" => .Some("Africa/Monrovia"),
+        "africa/nairobi" => .Some("Africa/Nairobi"),
+        "africa/ndjamena" => .Some("Africa/Ndjamena"),
+        "africa/niamey" => .Some("Africa/Niamey"),
+        "africa/nouakchott" => .Some("Africa/Nouakchott"),
+        "africa/ouagadougou" => .Some("Africa/Ouagadougou"),
+        "africa/porto-novo" => .Some("Africa/Porto-Novo"),
+        "africa/sao_tome" => .Some("Africa/Sao_Tome"),
+        "africa/timbuktu" => .Some("Africa/Timbuktu"),
+        "africa/tripoli" => .Some("Africa/Tripoli"),
+        "africa/tunis" => .Some("Africa/Tunis"),
+        "africa/windhoek" => .Some("Africa/Windhoek"),
+        "america/adak" => .Some("America/Adak"),
+        "america/anchorage" => .Some("America/Anchorage"),
+        "america/anguilla" => .Some("America/Anguilla"),
+        "america/antigua" => .Some("America/Antigua"),
+        "america/araguaina" => .Some("America/Araguaina"),
+        "america/argentina/buenos_aires" => .Some("America/Argentina/Buenos_Aires"),
+        "america/argentina/catamarca" => .Some("America/Argentina/Catamarca"),
+        "america/argentina/comodrivadavia" => .Some("America/Argentina/ComodRivadavia"),
+        "america/argentina/cordoba" => .Some("America/Argentina/Cordoba"),
+        "america/argentina/jujuy" => .Some("America/Argentina/Jujuy"),
+        "america/argentina/la_rioja" => .Some("America/Argentina/La_Rioja"),
+        "america/argentina/mendoza" => .Some("America/Argentina/Mendoza"),
+        "america/argentina/rio_gallegos" => .Some("America/Argentina/Rio_Gallegos"),
+        "america/argentina/salta" => .Some("America/Argentina/Salta"),
+        "america/argentina/san_juan" => .Some("America/Argentina/San_Juan"),
+        "america/argentina/san_luis" => .Some("America/Argentina/San_Luis"),
+        "america/argentina/tucuman" => .Some("America/Argentina/Tucuman"),
+        "america/argentina/ushuaia" => .Some("America/Argentina/Ushuaia"),
+        "america/aruba" => .Some("America/Aruba"),
+        "america/asuncion" => .Some("America/Asuncion"),
+        "america/atikokan" => .Some("America/Atikokan"),
+        "america/atka" => .Some("America/Atka"),
+        "america/bahia" => .Some("America/Bahia"),
+        "america/bahia_banderas" => .Some("America/Bahia_Banderas"),
+        "america/barbados" => .Some("America/Barbados"),
+        "america/belem" => .Some("America/Belem"),
+        "america/belize" => .Some("America/Belize"),
+        "america/blanc-sablon" => .Some("America/Blanc-Sablon"),
+        "america/boa_vista" => .Some("America/Boa_Vista"),
+        "america/bogota" => .Some("America/Bogota"),
+        "america/boise" => .Some("America/Boise"),
+        "america/buenos_aires" => .Some("America/Buenos_Aires"),
+        "america/cambridge_bay" => .Some("America/Cambridge_Bay"),
+        "america/campo_grande" => .Some("America/Campo_Grande"),
+        "america/cancun" => .Some("America/Cancun"),
+        "america/caracas" => .Some("America/Caracas"),
+        "america/catamarca" => .Some("America/Catamarca"),
+        "america/cayenne" => .Some("America/Cayenne"),
+        "america/cayman" => .Some("America/Cayman"),
+        "america/chicago" => .Some("America/Chicago"),
+        "america/chihuahua" => .Some("America/Chihuahua"),
+        "america/ciudad_juarez" => .Some("America/Ciudad_Juarez"),
+        "america/coral_harbour" => .Some("America/Coral_Harbour"),
+        "america/cordoba" => .Some("America/Cordoba"),
+        "america/costa_rica" => .Some("America/Costa_Rica"),
+        "america/coyhaique" => .Some("America/Coyhaique"),
+        "america/creston" => .Some("America/Creston"),
+        "america/cuiaba" => .Some("America/Cuiaba"),
+        "america/curacao" => .Some("America/Curacao"),
+        "america/danmarkshavn" => .Some("America/Danmarkshavn"),
+        "america/dawson" => .Some("America/Dawson"),
+        "america/dawson_creek" => .Some("America/Dawson_Creek"),
+        "america/denver" => .Some("America/Denver"),
+        "america/detroit" => .Some("America/Detroit"),
+        "america/dominica" => .Some("America/Dominica"),
+        "america/edmonton" => .Some("America/Edmonton"),
+        "america/eirunepe" => .Some("America/Eirunepe"),
+        "america/el_salvador" => .Some("America/El_Salvador"),
+        "america/ensenada" => .Some("America/Ensenada"),
+        "america/fort_nelson" => .Some("America/Fort_Nelson"),
+        "america/fort_wayne" => .Some("America/Fort_Wayne"),
+        "america/fortaleza" => .Some("America/Fortaleza"),
+        "america/glace_bay" => .Some("America/Glace_Bay"),
+        "america/godthab" => .Some("America/Godthab"),
+        "america/goose_bay" => .Some("America/Goose_Bay"),
+        "america/grand_turk" => .Some("America/Grand_Turk"),
+        "america/grenada" => .Some("America/Grenada"),
+        "america/guadeloupe" => .Some("America/Guadeloupe"),
+        "america/guatemala" => .Some("America/Guatemala"),
+        "america/guayaquil" => .Some("America/Guayaquil"),
+        "america/guyana" => .Some("America/Guyana"),
+        "america/halifax" => .Some("America/Halifax"),
+        "america/havana" => .Some("America/Havana"),
+        "america/hermosillo" => .Some("America/Hermosillo"),
+        "america/indiana/indianapolis" => .Some("America/Indiana/Indianapolis"),
+        "america/indiana/knox" => .Some("America/Indiana/Knox"),
+        "america/indiana/marengo" => .Some("America/Indiana/Marengo"),
+        "america/indiana/petersburg" => .Some("America/Indiana/Petersburg"),
+        "america/indiana/tell_city" => .Some("America/Indiana/Tell_City"),
+        "america/indiana/vevay" => .Some("America/Indiana/Vevay"),
+        "america/indiana/vincennes" => .Some("America/Indiana/Vincennes"),
+        "america/indiana/winamac" => .Some("America/Indiana/Winamac"),
+        "america/indianapolis" => .Some("America/Indianapolis"),
+        "america/inuvik" => .Some("America/Inuvik"),
+        "america/iqaluit" => .Some("America/Iqaluit"),
+        "america/jamaica" => .Some("America/Jamaica"),
+        "america/jujuy" => .Some("America/Jujuy"),
+        "america/juneau" => .Some("America/Juneau"),
+        "america/kentucky/louisville" => .Some("America/Kentucky/Louisville"),
+        "america/kentucky/monticello" => .Some("America/Kentucky/Monticello"),
+        "america/knox_in" => .Some("America/Knox_IN"),
+        "america/kralendijk" => .Some("America/Kralendijk"),
+        "america/la_paz" => .Some("America/La_Paz"),
+        "america/lima" => .Some("America/Lima"),
+        "america/los_angeles" => .Some("America/Los_Angeles"),
+        "america/louisville" => .Some("America/Louisville"),
+        "america/lower_princes" => .Some("America/Lower_Princes"),
+        "america/maceio" => .Some("America/Maceio"),
+        "america/managua" => .Some("America/Managua"),
+        "america/manaus" => .Some("America/Manaus"),
+        "america/marigot" => .Some("America/Marigot"),
+        "america/martinique" => .Some("America/Martinique"),
+        "america/matamoros" => .Some("America/Matamoros"),
+        "america/mazatlan" => .Some("America/Mazatlan"),
+        "america/mendoza" => .Some("America/Mendoza"),
+        "america/menominee" => .Some("America/Menominee"),
+        "america/merida" => .Some("America/Merida"),
+        "america/metlakatla" => .Some("America/Metlakatla"),
+        "america/mexico_city" => .Some("America/Mexico_City"),
+        "america/miquelon" => .Some("America/Miquelon"),
+        "america/moncton" => .Some("America/Moncton"),
+        "america/monterrey" => .Some("America/Monterrey"),
+        "america/montevideo" => .Some("America/Montevideo"),
+        "america/montreal" => .Some("America/Montreal"),
+        "america/montserrat" => .Some("America/Montserrat"),
+        "america/nassau" => .Some("America/Nassau"),
+        "america/new_york" => .Some("America/New_York"),
+        "america/nipigon" => .Some("America/Nipigon"),
+        "america/nome" => .Some("America/Nome"),
+        "america/noronha" => .Some("America/Noronha"),
+        "america/north_dakota/beulah" => .Some("America/North_Dakota/Beulah"),
+        "america/north_dakota/center" => .Some("America/North_Dakota/Center"),
+        "america/north_dakota/new_salem" => .Some("America/North_Dakota/New_Salem"),
+        "america/nuuk" => .Some("America/Nuuk"),
+        "america/ojinaga" => .Some("America/Ojinaga"),
+        "america/panama" => .Some("America/Panama"),
+        "america/pangnirtung" => .Some("America/Pangnirtung"),
+        "america/paramaribo" => .Some("America/Paramaribo"),
+        "america/phoenix" => .Some("America/Phoenix"),
+        "america/port-au-prince" => .Some("America/Port-au-Prince"),
+        "america/port_of_spain" => .Some("America/Port_of_Spain"),
+        "america/porto_acre" => .Some("America/Porto_Acre"),
+        "america/porto_velho" => .Some("America/Porto_Velho"),
+        "america/puerto_rico" => .Some("America/Puerto_Rico"),
+        "america/punta_arenas" => .Some("America/Punta_Arenas"),
+        "america/rainy_river" => .Some("America/Rainy_River"),
+        "america/rankin_inlet" => .Some("America/Rankin_Inlet"),
+        "america/recife" => .Some("America/Recife"),
+        "america/regina" => .Some("America/Regina"),
+        "america/resolute" => .Some("America/Resolute"),
+        "america/rio_branco" => .Some("America/Rio_Branco"),
+        "america/rosario" => .Some("America/Rosario"),
+        "america/santa_isabel" => .Some("America/Santa_Isabel"),
+        "america/santarem" => .Some("America/Santarem"),
+        "america/santiago" => .Some("America/Santiago"),
+        "america/santo_domingo" => .Some("America/Santo_Domingo"),
+        "america/sao_paulo" => .Some("America/Sao_Paulo"),
+        "america/scoresbysund" => .Some("America/Scoresbysund"),
+        "america/shiprock" => .Some("America/Shiprock"),
+        "america/sitka" => .Some("America/Sitka"),
+        "america/st_barthelemy" => .Some("America/St_Barthelemy"),
+        "america/st_johns" => .Some("America/St_Johns"),
+        "america/st_kitts" => .Some("America/St_Kitts"),
+        "america/st_lucia" => .Some("America/St_Lucia"),
+        "america/st_thomas" => .Some("America/St_Thomas"),
+        "america/st_vincent" => .Some("America/St_Vincent"),
+        "america/swift_current" => .Some("America/Swift_Current"),
+        "america/tegucigalpa" => .Some("America/Tegucigalpa"),
+        "america/thule" => .Some("America/Thule"),
+        "america/thunder_bay" => .Some("America/Thunder_Bay"),
+        "america/tijuana" => .Some("America/Tijuana"),
+        "america/toronto" => .Some("America/Toronto"),
+        "america/tortola" => .Some("America/Tortola"),
+        "america/vancouver" => .Some("America/Vancouver"),
+        "america/virgin" => .Some("America/Virgin"),
+        "america/whitehorse" => .Some("America/Whitehorse"),
+        "america/winnipeg" => .Some("America/Winnipeg"),
+        "america/yakutat" => .Some("America/Yakutat"),
+        "america/yellowknife" => .Some("America/Yellowknife"),
+        "antarctica/casey" => .Some("Antarctica/Casey"),
+        "antarctica/davis" => .Some("Antarctica/Davis"),
+        "antarctica/dumontdurville" => .Some("Antarctica/DumontDUrville"),
+        "antarctica/macquarie" => .Some("Antarctica/Macquarie"),
+        "antarctica/mawson" => .Some("Antarctica/Mawson"),
+        "antarctica/mcmurdo" => .Some("Antarctica/McMurdo"),
+        "antarctica/palmer" => .Some("Antarctica/Palmer"),
+        "antarctica/rothera" => .Some("Antarctica/Rothera"),
+        "antarctica/south_pole" => .Some("Antarctica/South_Pole"),
+        "antarctica/syowa" => .Some("Antarctica/Syowa"),
+        "antarctica/troll" => .Some("Antarctica/Troll"),
+        "antarctica/vostok" => .Some("Antarctica/Vostok"),
+        "arctic/longyearbyen" => .Some("Arctic/Longyearbyen"),
+        "asia/aden" => .Some("Asia/Aden"),
+        "asia/almaty" => .Some("Asia/Almaty"),
+        "asia/amman" => .Some("Asia/Amman"),
+        "asia/anadyr" => .Some("Asia/Anadyr"),
+        "asia/aqtau" => .Some("Asia/Aqtau"),
+        "asia/aqtobe" => .Some("Asia/Aqtobe"),
+        "asia/ashgabat" => .Some("Asia/Ashgabat"),
+        "asia/ashkhabad" => .Some("Asia/Ashkhabad"),
+        "asia/atyrau" => .Some("Asia/Atyrau"),
+        "asia/baghdad" => .Some("Asia/Baghdad"),
+        "asia/bahrain" => .Some("Asia/Bahrain"),
+        "asia/baku" => .Some("Asia/Baku"),
+        "asia/bangkok" => .Some("Asia/Bangkok"),
+        "asia/barnaul" => .Some("Asia/Barnaul"),
+        "asia/beirut" => .Some("Asia/Beirut"),
+        "asia/bishkek" => .Some("Asia/Bishkek"),
+        "asia/brunei" => .Some("Asia/Brunei"),
+        "asia/calcutta" => .Some("Asia/Calcutta"),
+        "asia/chita" => .Some("Asia/Chita"),
+        "asia/choibalsan" => .Some("Asia/Choibalsan"),
+        "asia/chongqing" => .Some("Asia/Chongqing"),
+        "asia/chungking" => .Some("Asia/Chungking"),
+        "asia/colombo" => .Some("Asia/Colombo"),
+        "asia/dacca" => .Some("Asia/Dacca"),
+        "asia/damascus" => .Some("Asia/Damascus"),
+        "asia/dhaka" => .Some("Asia/Dhaka"),
+        "asia/dili" => .Some("Asia/Dili"),
+        "asia/dubai" => .Some("Asia/Dubai"),
+        "asia/dushanbe" => .Some("Asia/Dushanbe"),
+        "asia/famagusta" => .Some("Asia/Famagusta"),
+        "asia/gaza" => .Some("Asia/Gaza"),
+        "asia/harbin" => .Some("Asia/Harbin"),
+        "asia/hebron" => .Some("Asia/Hebron"),
+        "asia/ho_chi_minh" => .Some("Asia/Ho_Chi_Minh"),
+        "asia/hong_kong" => .Some("Asia/Hong_Kong"),
+        "asia/hovd" => .Some("Asia/Hovd"),
+        "asia/irkutsk" => .Some("Asia/Irkutsk"),
+        "asia/istanbul" => .Some("Asia/Istanbul"),
+        "asia/jakarta" => .Some("Asia/Jakarta"),
+        "asia/jayapura" => .Some("Asia/Jayapura"),
+        "asia/jerusalem" => .Some("Asia/Jerusalem"),
+        "asia/kabul" => .Some("Asia/Kabul"),
+        "asia/kamchatka" => .Some("Asia/Kamchatka"),
+        "asia/karachi" => .Some("Asia/Karachi"),
+        "asia/kashgar" => .Some("Asia/Kashgar"),
+        "asia/kathmandu" => .Some("Asia/Kathmandu"),
+        "asia/katmandu" => .Some("Asia/Katmandu"),
+        "asia/khandyga" => .Some("Asia/Khandyga"),
+        "asia/kolkata" => .Some("Asia/Kolkata"),
+        "asia/krasnoyarsk" => .Some("Asia/Krasnoyarsk"),
+        "asia/kuala_lumpur" => .Some("Asia/Kuala_Lumpur"),
+        "asia/kuching" => .Some("Asia/Kuching"),
+        "asia/kuwait" => .Some("Asia/Kuwait"),
+        "asia/macao" => .Some("Asia/Macao"),
+        "asia/macau" => .Some("Asia/Macau"),
+        "asia/magadan" => .Some("Asia/Magadan"),
+        "asia/makassar" => .Some("Asia/Makassar"),
+        "asia/manila" => .Some("Asia/Manila"),
+        "asia/muscat" => .Some("Asia/Muscat"),
+        "asia/nicosia" => .Some("Asia/Nicosia"),
+        "asia/novokuznetsk" => .Some("Asia/Novokuznetsk"),
+        "asia/novosibirsk" => .Some("Asia/Novosibirsk"),
+        "asia/omsk" => .Some("Asia/Omsk"),
+        "asia/oral" => .Some("Asia/Oral"),
+        "asia/phnom_penh" => .Some("Asia/Phnom_Penh"),
+        "asia/pontianak" => .Some("Asia/Pontianak"),
+        "asia/pyongyang" => .Some("Asia/Pyongyang"),
+        "asia/qatar" => .Some("Asia/Qatar"),
+        "asia/qostanay" => .Some("Asia/Qostanay"),
+        "asia/qyzylorda" => .Some("Asia/Qyzylorda"),
+        "asia/rangoon" => .Some("Asia/Rangoon"),
+        "asia/riyadh" => .Some("Asia/Riyadh"),
+        "asia/saigon" => .Some("Asia/Saigon"),
+        "asia/sakhalin" => .Some("Asia/Sakhalin"),
+        "asia/samarkand" => .Some("Asia/Samarkand"),
+        "asia/seoul" => .Some("Asia/Seoul"),
+        "asia/shanghai" => .Some("Asia/Shanghai"),
+        "asia/singapore" => .Some("Asia/Singapore"),
+        "asia/srednekolymsk" => .Some("Asia/Srednekolymsk"),
+        "asia/taipei" => .Some("Asia/Taipei"),
+        "asia/tashkent" => .Some("Asia/Tashkent"),
+        "asia/tbilisi" => .Some("Asia/Tbilisi"),
+        "asia/tehran" => .Some("Asia/Tehran"),
+        "asia/tel_aviv" => .Some("Asia/Tel_Aviv"),
+        "asia/thimbu" => .Some("Asia/Thimbu"),
+        "asia/thimphu" => .Some("Asia/Thimphu"),
+        "asia/tokyo" => .Some("Asia/Tokyo"),
+        "asia/tomsk" => .Some("Asia/Tomsk"),
+        "asia/ujung_pandang" => .Some("Asia/Ujung_Pandang"),
+        "asia/ulaanbaatar" => .Some("Asia/Ulaanbaatar"),
+        "asia/ulan_bator" => .Some("Asia/Ulan_Bator"),
+        "asia/urumqi" => .Some("Asia/Urumqi"),
+        "asia/ust-nera" => .Some("Asia/Ust-Nera"),
+        "asia/vientiane" => .Some("Asia/Vientiane"),
+        "asia/vladivostok" => .Some("Asia/Vladivostok"),
+        "asia/yakutsk" => .Some("Asia/Yakutsk"),
+        "asia/yangon" => .Some("Asia/Yangon"),
+        "asia/yekaterinburg" => .Some("Asia/Yekaterinburg"),
+        "asia/yerevan" => .Some("Asia/Yerevan"),
+        "atlantic/azores" => .Some("Atlantic/Azores"),
+        "atlantic/bermuda" => .Some("Atlantic/Bermuda"),
+        "atlantic/canary" => .Some("Atlantic/Canary"),
+        "atlantic/cape_verde" => .Some("Atlantic/Cape_Verde"),
+        "atlantic/faeroe" => .Some("Atlantic/Faeroe"),
+        "atlantic/faroe" => .Some("Atlantic/Faroe"),
+        "atlantic/jan_mayen" => .Some("Atlantic/Jan_Mayen"),
+        "atlantic/madeira" => .Some("Atlantic/Madeira"),
+        "atlantic/reykjavik" => .Some("Atlantic/Reykjavik"),
+        "atlantic/south_georgia" => .Some("Atlantic/South_Georgia"),
+        "atlantic/st_helena" => .Some("Atlantic/St_Helena"),
+        "atlantic/stanley" => .Some("Atlantic/Stanley"),
+        "australia/act" => .Some("Australia/ACT"),
+        "australia/adelaide" => .Some("Australia/Adelaide"),
+        "australia/brisbane" => .Some("Australia/Brisbane"),
+        "australia/broken_hill" => .Some("Australia/Broken_Hill"),
+        "australia/canberra" => .Some("Australia/Canberra"),
+        "australia/currie" => .Some("Australia/Currie"),
+        "australia/darwin" => .Some("Australia/Darwin"),
+        "australia/eucla" => .Some("Australia/Eucla"),
+        "australia/hobart" => .Some("Australia/Hobart"),
+        "australia/lhi" => .Some("Australia/LHI"),
+        "australia/lindeman" => .Some("Australia/Lindeman"),
+        "australia/lord_howe" => .Some("Australia/Lord_Howe"),
+        "australia/melbourne" => .Some("Australia/Melbourne"),
+        "australia/north" => .Some("Australia/North"),
+        "australia/nsw" => .Some("Australia/NSW"),
+        "australia/perth" => .Some("Australia/Perth"),
+        "australia/queensland" => .Some("Australia/Queensland"),
+        "australia/south" => .Some("Australia/South"),
+        "australia/sydney" => .Some("Australia/Sydney"),
+        "australia/tasmania" => .Some("Australia/Tasmania"),
+        "australia/victoria" => .Some("Australia/Victoria"),
+        "australia/west" => .Some("Australia/West"),
+        "australia/yancowinna" => .Some("Australia/Yancowinna"),
+        _ => .None
+    }
+}
+
+fn iana_name_98(key: str) -> Option<str> {
+    match key {
+        "brazil/acre" => .Some("Brazil/Acre"),
+        "brazil/denoronha" => .Some("Brazil/DeNoronha"),
+        "brazil/east" => .Some("Brazil/East"),
+        "brazil/west" => .Some("Brazil/West"),
+        _ => .None
+    }
+}
+
+fn iana_name_99(key: str) -> Option<str> {
+    match key {
+        "canada/atlantic" => .Some("Canada/Atlantic"),
+        "canada/central" => .Some("Canada/Central"),
+        "canada/eastern" => .Some("Canada/Eastern"),
+        "canada/mountain" => .Some("Canada/Mountain"),
+        "canada/newfoundland" => .Some("Canada/Newfoundland"),
+        "canada/pacific" => .Some("Canada/Pacific"),
+        "canada/saskatchewan" => .Some("Canada/Saskatchewan"),
+        "canada/yukon" => .Some("Canada/Yukon"),
+        "cet" => .Some("CET"),
+        "chile/continental" => .Some("Chile/Continental"),
+        "chile/easterisland" => .Some("Chile/EasterIsland"),
+        "cst6cdt" => .Some("CST6CDT"),
+        "cuba" => .Some("Cuba"),
+        _ => .None
+    }
+}
+
+fn iana_name_101(key: str) -> Option<str> {
+    match key {
+        "eet" => .Some("EET"),
+        "egypt" => .Some("Egypt"),
+        "eire" => .Some("Eire"),
+        "est" => .Some("EST"),
+        "est5edt" => .Some("EST5EDT"),
+        "etc/gmt" => .Some("Etc/GMT"),
+        "etc/gmt+0" => .Some("Etc/GMT+0"),
+        "etc/gmt+1" => .Some("Etc/GMT+1"),
+        "etc/gmt+10" => .Some("Etc/GMT+10"),
+        "etc/gmt+11" => .Some("Etc/GMT+11"),
+        "etc/gmt+12" => .Some("Etc/GMT+12"),
+        "etc/gmt+2" => .Some("Etc/GMT+2"),
+        "etc/gmt+3" => .Some("Etc/GMT+3"),
+        "etc/gmt+4" => .Some("Etc/GMT+4"),
+        "etc/gmt+5" => .Some("Etc/GMT+5"),
+        "etc/gmt+6" => .Some("Etc/GMT+6"),
+        "etc/gmt+7" => .Some("Etc/GMT+7"),
+        "etc/gmt+8" => .Some("Etc/GMT+8"),
+        "etc/gmt+9" => .Some("Etc/GMT+9"),
+        "etc/gmt-0" => .Some("Etc/GMT-0"),
+        "etc/gmt-1" => .Some("Etc/GMT-1"),
+        "etc/gmt-10" => .Some("Etc/GMT-10"),
+        "etc/gmt-11" => .Some("Etc/GMT-11"),
+        "etc/gmt-12" => .Some("Etc/GMT-12"),
+        "etc/gmt-13" => .Some("Etc/GMT-13"),
+        "etc/gmt-14" => .Some("Etc/GMT-14"),
+        "etc/gmt-2" => .Some("Etc/GMT-2"),
+        "etc/gmt-3" => .Some("Etc/GMT-3"),
+        "etc/gmt-4" => .Some("Etc/GMT-4"),
+        "etc/gmt-5" => .Some("Etc/GMT-5"),
+        "etc/gmt-6" => .Some("Etc/GMT-6"),
+        "etc/gmt-7" => .Some("Etc/GMT-7"),
+        "etc/gmt-8" => .Some("Etc/GMT-8"),
+        "etc/gmt-9" => .Some("Etc/GMT-9"),
+        "etc/gmt0" => .Some("Etc/GMT0"),
+        "etc/greenwich" => .Some("Etc/Greenwich"),
+        "etc/uct" => .Some("Etc/UCT"),
+        "etc/universal" => .Some("Etc/Universal"),
+        "etc/utc" => .Some("Etc/UTC"),
+        "etc/zulu" => .Some("Etc/Zulu"),
+        "europe/amsterdam" => .Some("Europe/Amsterdam"),
+        "europe/andorra" => .Some("Europe/Andorra"),
+        "europe/astrakhan" => .Some("Europe/Astrakhan"),
+        "europe/athens" => .Some("Europe/Athens"),
+        "europe/belfast" => .Some("Europe/Belfast"),
+        "europe/belgrade" => .Some("Europe/Belgrade"),
+        "europe/berlin" => .Some("Europe/Berlin"),
+        "europe/bratislava" => .Some("Europe/Bratislava"),
+        "europe/brussels" => .Some("Europe/Brussels"),
+        "europe/bucharest" => .Some("Europe/Bucharest"),
+        "europe/budapest" => .Some("Europe/Budapest"),
+        "europe/busingen" => .Some("Europe/Busingen"),
+        "europe/chisinau" => .Some("Europe/Chisinau"),
+        "europe/copenhagen" => .Some("Europe/Copenhagen"),
+        "europe/dublin" => .Some("Europe/Dublin"),
+        "europe/gibraltar" => .Some("Europe/Gibraltar"),
+        "europe/guernsey" => .Some("Europe/Guernsey"),
+        "europe/helsinki" => .Some("Europe/Helsinki"),
+        "europe/isle_of_man" => .Some("Europe/Isle_of_Man"),
+        "europe/istanbul" => .Some("Europe/Istanbul"),
+        "europe/jersey" => .Some("Europe/Jersey"),
+        "europe/kaliningrad" => .Some("Europe/Kaliningrad"),
+        "europe/kiev" => .Some("Europe/Kiev"),
+        "europe/kirov" => .Some("Europe/Kirov"),
+        "europe/kyiv" => .Some("Europe/Kyiv"),
+        "europe/lisbon" => .Some("Europe/Lisbon"),
+        "europe/ljubljana" => .Some("Europe/Ljubljana"),
+        "europe/london" => .Some("Europe/London"),
+        "europe/luxembourg" => .Some("Europe/Luxembourg"),
+        "europe/madrid" => .Some("Europe/Madrid"),
+        "europe/malta" => .Some("Europe/Malta"),
+        "europe/mariehamn" => .Some("Europe/Mariehamn"),
+        "europe/minsk" => .Some("Europe/Minsk"),
+        "europe/monaco" => .Some("Europe/Monaco"),
+        "europe/moscow" => .Some("Europe/Moscow"),
+        "europe/nicosia" => .Some("Europe/Nicosia"),
+        "europe/oslo" => .Some("Europe/Oslo"),
+        "europe/paris" => .Some("Europe/Paris"),
+        "europe/podgorica" => .Some("Europe/Podgorica"),
+        "europe/prague" => .Some("Europe/Prague"),
+        "europe/riga" => .Some("Europe/Riga"),
+        "europe/rome" => .Some("Europe/Rome"),
+        "europe/samara" => .Some("Europe/Samara"),
+        "europe/san_marino" => .Some("Europe/San_Marino"),
+        "europe/sarajevo" => .Some("Europe/Sarajevo"),
+        "europe/saratov" => .Some("Europe/Saratov"),
+        "europe/simferopol" => .Some("Europe/Simferopol"),
+        "europe/skopje" => .Some("Europe/Skopje"),
+        "europe/sofia" => .Some("Europe/Sofia"),
+        "europe/stockholm" => .Some("Europe/Stockholm"),
+        "europe/tallinn" => .Some("Europe/Tallinn"),
+        "europe/tirane" => .Some("Europe/Tirane"),
+        "europe/tiraspol" => .Some("Europe/Tiraspol"),
+        "europe/ulyanovsk" => .Some("Europe/Ulyanovsk"),
+        "europe/uzhgorod" => .Some("Europe/Uzhgorod"),
+        "europe/vaduz" => .Some("Europe/Vaduz"),
+        "europe/vatican" => .Some("Europe/Vatican"),
+        "europe/vienna" => .Some("Europe/Vienna"),
+        "europe/vilnius" => .Some("Europe/Vilnius"),
+        "europe/volgograd" => .Some("Europe/Volgograd"),
+        "europe/warsaw" => .Some("Europe/Warsaw"),
+        "europe/zagreb" => .Some("Europe/Zagreb"),
+        "europe/zaporozhye" => .Some("Europe/Zaporozhye"),
+        "europe/zurich" => .Some("Europe/Zurich"),
+        _ => .None
+    }
+}
+
+fn iana_name_102(key: str) -> Option<str> {
+    match key {
+        "factory" => .Some("Factory"),
+        _ => .None
+    }
+}
+
+fn iana_name_103(key: str) -> Option<str> {
+    match key {
+        "gb" => .Some("GB"),
+        "gb-eire" => .Some("GB-Eire"),
+        "gmt" => .Some("GMT"),
+        "gmt+0" => .Some("GMT+0"),
+        "gmt-0" => .Some("GMT-0"),
+        "gmt0" => .Some("GMT0"),
+        "greenwich" => .Some("Greenwich"),
+        _ => .None
+    }
+}
+
+fn iana_name_104(key: str) -> Option<str> {
+    match key {
+        "hongkong" => .Some("Hongkong"),
+        "hst" => .Some("HST"),
+        _ => .None
+    }
+}
+
+fn iana_name_105(key: str) -> Option<str> {
+    match key {
+        "iceland" => .Some("Iceland"),
+        "indian/antananarivo" => .Some("Indian/Antananarivo"),
+        "indian/chagos" => .Some("Indian/Chagos"),
+        "indian/christmas" => .Some("Indian/Christmas"),
+        "indian/cocos" => .Some("Indian/Cocos"),
+        "indian/comoro" => .Some("Indian/Comoro"),
+        "indian/kerguelen" => .Some("Indian/Kerguelen"),
+        "indian/mahe" => .Some("Indian/Mahe"),
+        "indian/maldives" => .Some("Indian/Maldives"),
+        "indian/mauritius" => .Some("Indian/Mauritius"),
+        "indian/mayotte" => .Some("Indian/Mayotte"),
+        "indian/reunion" => .Some("Indian/Reunion"),
+        "iran" => .Some("Iran"),
+        "israel" => .Some("Israel"),
+        _ => .None
+    }
+}
+
+fn iana_name_106(key: str) -> Option<str> {
+    match key {
+        "jamaica" => .Some("Jamaica"),
+        "japan" => .Some("Japan"),
+        _ => .None
+    }
+}
+
+fn iana_name_107(key: str) -> Option<str> {
+    match key {
+        "kwajalein" => .Some("Kwajalein"),
+        _ => .None
+    }
+}
+
+fn iana_name_108(key: str) -> Option<str> {
+    match key {
+        "libya" => .Some("Libya"),
+        _ => .None
+    }
+}
+
+fn iana_name_109(key: str) -> Option<str> {
+    match key {
+        "met" => .Some("MET"),
+        "mexico/bajanorte" => .Some("Mexico/BajaNorte"),
+        "mexico/bajasur" => .Some("Mexico/BajaSur"),
+        "mexico/general" => .Some("Mexico/General"),
+        "mst" => .Some("MST"),
+        "mst7mdt" => .Some("MST7MDT"),
+        _ => .None
+    }
+}
+
+fn iana_name_110(key: str) -> Option<str> {
+    match key {
+        "navajo" => .Some("Navajo"),
+        "nz" => .Some("NZ"),
+        "nz-chat" => .Some("NZ-CHAT"),
+        _ => .None
+    }
+}
+
+fn iana_name_112(key: str) -> Option<str> {
+    match key {
+        "pacific/apia" => .Some("Pacific/Apia"),
+        "pacific/auckland" => .Some("Pacific/Auckland"),
+        "pacific/bougainville" => .Some("Pacific/Bougainville"),
+        "pacific/chatham" => .Some("Pacific/Chatham"),
+        "pacific/chuuk" => .Some("Pacific/Chuuk"),
+        "pacific/easter" => .Some("Pacific/Easter"),
+        "pacific/efate" => .Some("Pacific/Efate"),
+        "pacific/enderbury" => .Some("Pacific/Enderbury"),
+        "pacific/fakaofo" => .Some("Pacific/Fakaofo"),
+        "pacific/fiji" => .Some("Pacific/Fiji"),
+        "pacific/funafuti" => .Some("Pacific/Funafuti"),
+        "pacific/galapagos" => .Some("Pacific/Galapagos"),
+        "pacific/gambier" => .Some("Pacific/Gambier"),
+        "pacific/guadalcanal" => .Some("Pacific/Guadalcanal"),
+        "pacific/guam" => .Some("Pacific/Guam"),
+        "pacific/honolulu" => .Some("Pacific/Honolulu"),
+        "pacific/johnston" => .Some("Pacific/Johnston"),
+        "pacific/kanton" => .Some("Pacific/Kanton"),
+        "pacific/kiritimati" => .Some("Pacific/Kiritimati"),
+        "pacific/kosrae" => .Some("Pacific/Kosrae"),
+        "pacific/kwajalein" => .Some("Pacific/Kwajalein"),
+        "pacific/majuro" => .Some("Pacific/Majuro"),
+        "pacific/marquesas" => .Some("Pacific/Marquesas"),
+        "pacific/midway" => .Some("Pacific/Midway"),
+        "pacific/nauru" => .Some("Pacific/Nauru"),
+        "pacific/niue" => .Some("Pacific/Niue"),
+        "pacific/norfolk" => .Some("Pacific/Norfolk"),
+        "pacific/noumea" => .Some("Pacific/Noumea"),
+        "pacific/pago_pago" => .Some("Pacific/Pago_Pago"),
+        "pacific/palau" => .Some("Pacific/Palau"),
+        "pacific/pitcairn" => .Some("Pacific/Pitcairn"),
+        "pacific/pohnpei" => .Some("Pacific/Pohnpei"),
+        "pacific/ponape" => .Some("Pacific/Ponape"),
+        "pacific/port_moresby" => .Some("Pacific/Port_Moresby"),
+        "pacific/rarotonga" => .Some("Pacific/Rarotonga"),
+        "pacific/saipan" => .Some("Pacific/Saipan"),
+        "pacific/samoa" => .Some("Pacific/Samoa"),
+        "pacific/tahiti" => .Some("Pacific/Tahiti"),
+        "pacific/tarawa" => .Some("Pacific/Tarawa"),
+        "pacific/tongatapu" => .Some("Pacific/Tongatapu"),
+        "pacific/truk" => .Some("Pacific/Truk"),
+        "pacific/wake" => .Some("Pacific/Wake"),
+        "pacific/wallis" => .Some("Pacific/Wallis"),
+        "pacific/yap" => .Some("Pacific/Yap"),
+        "poland" => .Some("Poland"),
+        "portugal" => .Some("Portugal"),
+        "prc" => .Some("PRC"),
+        "pst8pdt" => .Some("PST8PDT"),
+        _ => .None
+    }
+}
+
+fn iana_name_114(key: str) -> Option<str> {
+    match key {
+        "roc" => .Some("ROC"),
+        "rok" => .Some("ROK"),
+        _ => .None
+    }
+}
+
+fn iana_name_115(key: str) -> Option<str> {
+    match key {
+        "singapore" => .Some("Singapore"),
+        _ => .None
+    }
+}
+
+fn iana_name_116(key: str) -> Option<str> {
+    match key {
+        "turkey" => .Some("Turkey"),
+        _ => .None
+    }
+}
+
+fn iana_name_117(key: str) -> Option<str> {
+    match key {
+        "uct" => .Some("UCT"),
+        "universal" => .Some("Universal"),
+        "us/alaska" => .Some("US/Alaska"),
+        "us/aleutian" => .Some("US/Aleutian"),
+        "us/arizona" => .Some("US/Arizona"),
+        "us/central" => .Some("US/Central"),
+        "us/east-indiana" => .Some("US/East-Indiana"),
+        "us/eastern" => .Some("US/Eastern"),
+        "us/hawaii" => .Some("US/Hawaii"),
+        "us/indiana-starke" => .Some("US/Indiana-Starke"),
+        "us/michigan" => .Some("US/Michigan"),
+        "us/mountain" => .Some("US/Mountain"),
+        "us/pacific" => .Some("US/Pacific"),
+        "us/samoa" => .Some("US/Samoa"),
+        "utc" => .Some("UTC"),
+        _ => .None
+    }
+}
+
+fn iana_name_119(key: str) -> Option<str> {
+    match key {
+        "w-su" => .Some("W-SU"),
+        "wet" => .Some("WET"),
+        _ => .None
+    }
+}
+
+fn iana_name_122(key: str) -> Option<str> {
+    match key {
+        "zulu" => .Some("Zulu"),
+        _ => .None
+    }
+}
+
+pub fn from_windows(key: str) -> Option<str> {
+    if key == "" { return .None }
+    match key.byte(0) {
+        40 => from_windows_40(key),
+        65 => from_windows_65(key),
+        66 => from_windows_66(key),
+        67 => from_windows_67(key),
+        68 => from_windows_68(key),
+        69 => from_windows_69(key),
+        70 => from_windows_70(key),
+        71 => from_windows_71(key),
+        72 => from_windows_72(key),
+        73 => from_windows_73(key),
+        74 => from_windows_74(key),
+        75 => from_windows_75(key),
+        76 => from_windows_76(key),
+        77 => from_windows_77(key),
+        78 => from_windows_78(key),
+        79 => from_windows_79(key),
+        80 => from_windows_80(key),
+        81 => from_windows_81(key),
+        82 => from_windows_82(key),
+        83 => from_windows_83(key),
+        84 => from_windows_84(key),
+        85 => from_windows_85(key),
+        86 => from_windows_86(key),
+        87 => from_windows_87(key),
+        89 => from_windows_89(key),
+        _ => .None
+    }
+}
+
+fn from_windows_40(key: str) -> Option<str> {
+    match key {
+        "(UTC) Coordinated Universal Time" => .Some("Etc/UTC"),
+        "(UTC+00:00) Dublin, Edinburgh, Lisbon, London" => .Some("Europe/London"),
+        "(UTC+00:00) Monrovia, Reykjavik" => .Some("Atlantic/Reykjavik"),
+        "(UTC+00:00) Sao Tome" => .Some("Africa/Sao_Tome"),
+        "(UTC+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna" => .Some("Europe/Berlin"),
+        "(UTC+01:00) Belgrade, Bratislava, Budapest, Ljubljana, Prague" => .Some("Europe/Budapest"),
+        "(UTC+01:00) Brussels, Copenhagen, Madrid, Paris" => .Some("Europe/Paris"),
+        "(UTC+01:00) Casablanca" => .Some("Africa/Casablanca"),
+        "(UTC+01:00) Sarajevo, Skopje, Warsaw, Zagreb" => .Some("Europe/Warsaw"),
+        "(UTC+01:00) West Central Africa" => .Some("Africa/Lagos"),
+        "(UTC+02:00) Amman" => .Some("Asia/Amman"),
+        "(UTC+02:00) Athens, Bucharest" => .Some("Europe/Bucharest"),
+        "(UTC+02:00) Beirut" => .Some("Asia/Beirut"),
+        "(UTC+02:00) Cairo" => .Some("Africa/Cairo"),
+        "(UTC+02:00) Chisinau" => .Some("Europe/Chisinau"),
+        "(UTC+02:00) Damascus" => .Some("Asia/Damascus"),
+        "(UTC+02:00) Gaza, Hebron" => .Some("Asia/Hebron"),
+        "(UTC+02:00) Harare, Pretoria" => .Some("Africa/Johannesburg"),
+        "(UTC+02:00) Helsinki, Kyiv, Riga, Sofia, Tallinn, Vilnius" => .Some("Europe/Kyiv"),
+        "(UTC+02:00) Jerusalem" => .Some("Asia/Jerusalem"),
+        "(UTC+02:00) Juba" => .Some("Africa/Juba"),
+        "(UTC+02:00) Kaliningrad" => .Some("Europe/Kaliningrad"),
+        "(UTC+02:00) Khartoum" => .Some("Africa/Khartoum"),
+        "(UTC+02:00) Tripoli" => .Some("Africa/Tripoli"),
+        "(UTC+02:00) Windhoek" => .Some("Africa/Windhoek"),
+        "(UTC+03:00) Baghdad" => .Some("Asia/Baghdad"),
+        "(UTC+03:00) Istanbul" => .Some("Europe/Istanbul"),
+        "(UTC+03:00) Kuwait, Riyadh" => .Some("Asia/Riyadh"),
+        "(UTC+03:00) Minsk" => .Some("Europe/Minsk"),
+        "(UTC+03:00) Moscow, St. Petersburg" => .Some("Europe/Moscow"),
+        "(UTC+03:00) Nairobi" => .Some("Africa/Nairobi"),
+        "(UTC+03:30) Tehran" => .Some("Asia/Tehran"),
+        "(UTC+04:00) Abu Dhabi, Muscat" => .Some("Asia/Dubai"),
+        "(UTC+04:00) Astrakhan, Ulyanovsk" => .Some("Europe/Astrakhan"),
+        "(UTC+04:00) Baku" => .Some("Asia/Baku"),
+        "(UTC+04:00) Izhevsk, Samara" => .Some("Europe/Samara"),
+        "(UTC+04:00) Port Louis" => .Some("Indian/Mauritius"),
+        "(UTC+04:00) Saratov" => .Some("Europe/Saratov"),
+        "(UTC+04:00) Tbilisi" => .Some("Asia/Tbilisi"),
+        "(UTC+04:00) Volgograd" => .Some("Europe/Volgograd"),
+        "(UTC+04:00) Yerevan" => .Some("Asia/Yerevan"),
+        "(UTC+04:30) Kabul" => .Some("Asia/Kabul"),
+        "(UTC+05:00) Ashgabat, Tashkent" => .Some("Asia/Tashkent"),
+        "(UTC+05:00) Ekaterinburg" => .Some("Asia/Yekaterinburg"),
+        "(UTC+05:00) Islamabad, Karachi" => .Some("Asia/Karachi"),
+        "(UTC+05:00) Qyzylorda" => .Some("Asia/Qyzylorda"),
+        "(UTC+05:30) Chennai, Kolkata, Mumbai, New Delhi" => .Some("Asia/Kolkata"),
+        "(UTC+05:30) Sri Jayawardenepura" => .Some("Asia/Colombo"),
+        "(UTC+05:45) Kathmandu" => .Some("Asia/Kathmandu"),
+        "(UTC+06:00) Astana" => .Some("Asia/Bishkek"),
+        "(UTC+06:00) Dhaka" => .Some("Asia/Dhaka"),
+        "(UTC+06:00) Omsk" => .Some("Asia/Omsk"),
+        "(UTC+06:30) Yangon (Rangoon)" => .Some("Asia/Yangon"),
+        "(UTC+07:00) Bangkok, Hanoi, Jakarta" => .Some("Asia/Bangkok"),
+        "(UTC+07:00) Barnaul, Gorno-Altaysk" => .Some("Asia/Barnaul"),
+        "(UTC+07:00) Hovd" => .Some("Asia/Hovd"),
+        "(UTC+07:00) Krasnoyarsk" => .Some("Asia/Krasnoyarsk"),
+        "(UTC+07:00) Novosibirsk" => .Some("Asia/Novosibirsk"),
+        "(UTC+07:00) Tomsk" => .Some("Asia/Tomsk"),
+        "(UTC+08:00) Beijing, Chongqing, Hong Kong, Urumqi" => .Some("Asia/Shanghai"),
+        "(UTC+08:00) Irkutsk" => .Some("Asia/Irkutsk"),
+        "(UTC+08:00) Kuala Lumpur, Singapore" => .Some("Asia/Singapore"),
+        "(UTC+08:00) Perth" => .Some("Australia/Perth"),
+        "(UTC+08:00) Taipei" => .Some("Asia/Taipei"),
+        "(UTC+08:00) Ulaanbaatar" => .Some("Asia/Ulaanbaatar"),
+        "(UTC+08:45) Eucla" => .Some("Australia/Eucla"),
+        "(UTC+09:00) Chita" => .Some("Asia/Chita"),
+        "(UTC+09:00) Osaka, Sapporo, Tokyo" => .Some("Asia/Tokyo"),
+        "(UTC+09:00) Pyongyang" => .Some("Asia/Pyongyang"),
+        "(UTC+09:00) Seoul" => .Some("Asia/Seoul"),
+        "(UTC+09:00) Yakutsk" => .Some("Asia/Yakutsk"),
+        "(UTC+09:30) Adelaide" => .Some("Australia/Adelaide"),
+        "(UTC+09:30) Darwin" => .Some("Australia/Darwin"),
+        "(UTC+10:00) Brisbane" => .Some("Australia/Brisbane"),
+        "(UTC+10:00) Canberra, Melbourne, Sydney" => .Some("Australia/Sydney"),
+        "(UTC+10:00) Guam, Port Moresby" => .Some("Pacific/Port_Moresby"),
+        "(UTC+10:00) Hobart" => .Some("Australia/Hobart"),
+        "(UTC+10:00) Vladivostok" => .Some("Asia/Vladivostok"),
+        "(UTC+10:30) Lord Howe Island" => .Some("Australia/Lord_Howe"),
+        "(UTC+11:00) Bougainville Island" => .Some("Pacific/Bougainville"),
+        "(UTC+11:00) Chokurdakh" => .Some("Asia/Srednekolymsk"),
+        "(UTC+11:00) Magadan" => .Some("Asia/Magadan"),
+        "(UTC+11:00) Norfolk Island" => .Some("Pacific/Norfolk"),
+        "(UTC+11:00) Sakhalin" => .Some("Asia/Sakhalin"),
+        "(UTC+11:00) Solomon Is., New Caledonia" => .Some("Pacific/Guadalcanal"),
+        "(UTC+12:00) Anadyr, Petropavlovsk-Kamchatsky" => .Some("Asia/Kamchatka"),
+        "(UTC+12:00) Auckland, Wellington" => .Some("Pacific/Auckland"),
+        "(UTC+12:00) Coordinated Universal Time+12" => .Some("Etc/GMT-12"),
+        "(UTC+12:00) Fiji" => .Some("Pacific/Fiji"),
+        "(UTC+12:45) Chatham Islands" => .Some("Pacific/Chatham"),
+        "(UTC+13:00) Coordinated Universal Time+13" => .Some("Etc/GMT-13"),
+        "(UTC+13:00) Nuku'alofa" => .Some("Pacific/Tongatapu"),
+        "(UTC+13:00) Samoa" => .Some("Pacific/Apia"),
+        "(UTC+14:00) Kiritimati Island" => .Some("Pacific/Kiritimati"),
+        "(UTC-01:00) Azores" => .Some("Atlantic/Azores"),
+        "(UTC-01:00) Cabo Verde Is." => .Some("Atlantic/Cape_Verde"),
+        "(UTC-02:00) Coordinated Universal Time-02" => .Some("Etc/GMT+2"),
+        "(UTC-03:00) Araguaina" => .Some("America/Araguaina"),
+        "(UTC-03:00) Brasilia" => .Some("America/Sao_Paulo"),
+        "(UTC-03:00) Cayenne, Fortaleza" => .Some("America/Cayenne"),
+        "(UTC-03:00) City of Buenos Aires" => .Some("America/Argentina/Buenos_Aires"),
+        "(UTC-03:00) Greenland" => .Some("America/Nuuk"),
+        "(UTC-03:00) Montevideo" => .Some("America/Montevideo"),
+        "(UTC-03:00) Punta Arenas" => .Some("America/Punta_Arenas"),
+        "(UTC-03:00) Saint Pierre and Miquelon" => .Some("America/Miquelon"),
+        "(UTC-03:00) Salvador" => .Some("America/Bahia"),
+        "(UTC-03:30) Newfoundland" => .Some("America/St_Johns"),
+        "(UTC-04:00) Asuncion" => .Some("America/Asuncion"),
+        "(UTC-04:00) Atlantic Time (Canada)" => .Some("America/Halifax"),
+        "(UTC-04:00) Caracas" => .Some("America/Caracas"),
+        "(UTC-04:00) Cuiaba" => .Some("America/Cuiaba"),
+        "(UTC-04:00) Georgetown, La Paz, Manaus, San Juan" => .Some("America/La_Paz"),
+        "(UTC-04:00) Santiago" => .Some("America/Santiago"),
+        "(UTC-05:00) Bogota, Lima, Quito, Rio Branco" => .Some("America/Bogota"),
+        "(UTC-05:00) Chetumal" => .Some("America/Cancun"),
+        "(UTC-05:00) Eastern Time (US & Canada)" => .Some("America/New_York"),
+        "(UTC-05:00) Haiti" => .Some("America/Port-au-Prince"),
+        "(UTC-05:00) Havana" => .Some("America/Havana"),
+        "(UTC-05:00) Indiana (East)" => .Some("America/Indiana/Indianapolis"),
+        "(UTC-05:00) Turks and Caicos" => .Some("America/Grand_Turk"),
+        "(UTC-06:00) Central America" => .Some("America/Guatemala"),
+        "(UTC-06:00) Central Time (US & Canada)" => .Some("America/Chicago"),
+        "(UTC-06:00) Easter Island" => .Some("Pacific/Easter"),
+        "(UTC-06:00) Guadalajara, Mexico City, Monterrey" => .Some("America/Mexico_City"),
+        "(UTC-06:00) Saskatchewan" => .Some("America/Regina"),
+        "(UTC-07:00) Arizona" => .Some("America/Phoenix"),
+        "(UTC-07:00) Chihuahua, La Paz, Mazatlan" => .Some("America/Mazatlan"),
+        "(UTC-07:00) Mountain Time (US & Canada)" => .Some("America/Denver"),
+        "(UTC-07:00) Yukon" => .Some("America/Whitehorse"),
+        "(UTC-08:00) Baja California" => .Some("America/Tijuana"),
+        "(UTC-08:00) Coordinated Universal Time-08" => .Some("Etc/GMT+8"),
+        "(UTC-08:00) Pacific Time (US & Canada)" => .Some("America/Los_Angeles"),
+        "(UTC-09:00) Alaska" => .Some("America/Anchorage"),
+        "(UTC-09:00) Coordinated Universal Time-09" => .Some("Etc/GMT+9"),
+        "(UTC-09:30) Marquesas Islands" => .Some("Pacific/Marquesas"),
+        "(UTC-10:00) Aleutian Islands" => .Some("America/Adak"),
+        "(UTC-10:00) Hawaii" => .Some("Pacific/Honolulu"),
+        "(UTC-11:00) Coordinated Universal Time-11" => .Some("Etc/GMT+11"),
+        "(UTC-12:00) International Date Line West" => .Some("Etc/GMT+12"),
+        _ => .None
+    }
+}
+
+fn from_windows_65(key: str) -> Option<str> {
+    match key {
+        "AUS Central Standard Time" => .Some("Australia/Darwin"),
+        "AUS Eastern Standard Time" => .Some("Australia/Sydney"),
+        "Afghanistan Standard Time" => .Some("Asia/Kabul"),
+        "Alaskan Standard Time" => .Some("America/Anchorage"),
+        "Alberta Standard Time" => .Some("America/Edmonton"),
+        "Aleutian Standard Time" => .Some("America/Adak"),
+        "Altai Standard Time" => .Some("Asia/Barnaul"),
+        "Arab Standard Time" => .Some("Asia/Riyadh"),
+        "Arabian Standard Time" => .Some("Asia/Dubai"),
+        "Arabic Standard Time" => .Some("Asia/Baghdad"),
+        "Argentina Standard Time" => .Some("America/Argentina/Buenos_Aires"),
+        "Astrakhan Standard Time" => .Some("Europe/Astrakhan"),
+        "Atlantic Standard Time" => .Some("America/Halifax"),
+        "Aus Central W. Standard Time" => .Some("Australia/Eucla"),
+        "Azerbaijan Standard Time" => .Some("Asia/Baku"),
+        "Azores Standard Time" => .Some("Atlantic/Azores"),
+        _ => .None
+    }
+}
+
+fn from_windows_66(key: str) -> Option<str> {
+    match key {
+        "Bahia Standard Time" => .Some("America/Bahia"),
+        "Bangladesh Standard Time" => .Some("Asia/Dhaka"),
+        "Belarus Standard Time" => .Some("Europe/Minsk"),
+        "Bougainville Standard Time" => .Some("Pacific/Bougainville"),
+        "British Columbia Standard Time" => .Some("America/Vancouver"),
+        _ => .None
+    }
+}
+
+fn from_windows_67(key: str) -> Option<str> {
+    match key {
+        "Canada Central Standard Time" => .Some("America/Regina"),
+        "Cape Verde Standard Time" => .Some("Atlantic/Cape_Verde"),
+        "Caucasus Standard Time" => .Some("Asia/Yerevan"),
+        "Cen. Australia Standard Time" => .Some("Australia/Adelaide"),
+        "Central America Standard Time" => .Some("America/Guatemala"),
+        "Central Asia Standard Time" => .Some("Asia/Bishkek"),
+        "Central Brazilian Standard Time" => .Some("America/Cuiaba"),
+        "Central Europe Standard Time" => .Some("Europe/Budapest"),
+        "Central European Standard Time" => .Some("Europe/Warsaw"),
+        "Central Pacific Standard Time" => .Some("Pacific/Guadalcanal"),
+        "Central Standard Time" => .Some("America/Chicago"),
+        "Central Standard Time (Mexico)" => .Some("America/Mexico_City"),
+        "Chatham Islands Standard Time" => .Some("Pacific/Chatham"),
+        "China Standard Time" => .Some("Asia/Shanghai"),
+        "Cuba Standard Time" => .Some("America/Havana"),
+        _ => .None
+    }
+}
+
+fn from_windows_68(key: str) -> Option<str> {
+    match key {
+        "Dateline Standard Time" => .Some("Etc/GMT+12"),
+        _ => .None
+    }
+}
+
+fn from_windows_69(key: str) -> Option<str> {
+    match key {
+        "E. Africa Standard Time" => .Some("Africa/Nairobi"),
+        "E. Australia Standard Time" => .Some("Australia/Brisbane"),
+        "E. Europe Standard Time" => .Some("Europe/Chisinau"),
+        "E. South America Standard Time" => .Some("America/Sao_Paulo"),
+        "Easter Island Standard Time" => .Some("Pacific/Easter"),
+        "Eastern Standard Time" => .Some("America/New_York"),
+        "Eastern Standard Time (Mexico)" => .Some("America/Cancun"),
+        "Egypt Standard Time" => .Some("Africa/Cairo"),
+        "Ekaterinburg Standard Time" => .Some("Asia/Yekaterinburg"),
+        _ => .None
+    }
+}
+
+fn from_windows_70(key: str) -> Option<str> {
+    match key {
+        "FLE Standard Time" => .Some("Europe/Kyiv"),
+        "Fiji Standard Time" => .Some("Pacific/Fiji"),
+        _ => .None
+    }
+}
+
+fn from_windows_71(key: str) -> Option<str> {
+    match key {
+        "GMT Standard Time" => .Some("Europe/London"),
+        "GTB Standard Time" => .Some("Europe/Bucharest"),
+        "Georgian Standard Time" => .Some("Asia/Tbilisi"),
+        "Greenland Standard Time" => .Some("America/Nuuk"),
+        "Greenwich Standard Time" => .Some("Atlantic/Reykjavik"),
+        _ => .None
+    }
+}
+
+fn from_windows_72(key: str) -> Option<str> {
+    match key {
+        "Haiti Standard Time" => .Some("America/Port-au-Prince"),
+        "Hawaiian Standard Time" => .Some("Pacific/Honolulu"),
+        _ => .None
+    }
+}
+
+fn from_windows_73(key: str) -> Option<str> {
+    match key {
+        "India Standard Time" => .Some("Asia/Kolkata"),
+        "Iran Standard Time" => .Some("Asia/Tehran"),
+        "Israel Standard Time" => .Some("Asia/Jerusalem"),
+        _ => .None
+    }
+}
+
+fn from_windows_74(key: str) -> Option<str> {
+    match key {
+        "Jordan Standard Time" => .Some("Asia/Amman"),
+        _ => .None
+    }
+}
+
+fn from_windows_75(key: str) -> Option<str> {
+    match key {
+        "Kaliningrad Standard Time" => .Some("Europe/Kaliningrad"),
+        "Korea Standard Time" => .Some("Asia/Seoul"),
+        _ => .None
+    }
+}
+
+fn from_windows_76(key: str) -> Option<str> {
+    match key {
+        "Libya Standard Time" => .Some("Africa/Tripoli"),
+        "Line Islands Standard Time" => .Some("Pacific/Kiritimati"),
+        "Lord Howe Standard Time" => .Some("Australia/Lord_Howe"),
+        _ => .None
+    }
+}
+
+fn from_windows_77(key: str) -> Option<str> {
+    match key {
+        "Magadan Standard Time" => .Some("Asia/Magadan"),
+        "Magallanes Standard Time" => .Some("America/Punta_Arenas"),
+        "Manitoba Standard Time" => .Some("America/Winnipeg"),
+        "Marquesas Standard Time" => .Some("Pacific/Marquesas"),
+        "Mauritius Standard Time" => .Some("Indian/Mauritius"),
+        "Middle East Standard Time" => .Some("Asia/Beirut"),
+        "Montevideo Standard Time" => .Some("America/Montevideo"),
+        "Morocco Standard Time" => .Some("Africa/Casablanca"),
+        "Mountain Standard Time" => .Some("America/Denver"),
+        "Mountain Standard Time (Mexico)" => .Some("America/Mazatlan"),
+        "Myanmar Standard Time" => .Some("Asia/Yangon"),
+        _ => .None
+    }
+}
+
+fn from_windows_78(key: str) -> Option<str> {
+    match key {
+        "N. Central Asia Standard Time" => .Some("Asia/Novosibirsk"),
+        "Namibia Standard Time" => .Some("Africa/Windhoek"),
+        "Nepal Standard Time" => .Some("Asia/Kathmandu"),
+        "New Zealand Standard Time" => .Some("Pacific/Auckland"),
+        "Newfoundland Standard Time" => .Some("America/St_Johns"),
+        "Norfolk Standard Time" => .Some("Pacific/Norfolk"),
+        "North Asia East Standard Time" => .Some("Asia/Irkutsk"),
+        "North Asia Standard Time" => .Some("Asia/Krasnoyarsk"),
+        "North Korea Standard Time" => .Some("Asia/Pyongyang"),
+        _ => .None
+    }
+}
+
+fn from_windows_79(key: str) -> Option<str> {
+    match key {
+        "Omsk Standard Time" => .Some("Asia/Omsk"),
+        _ => .None
+    }
+}
+
+fn from_windows_80(key: str) -> Option<str> {
+    match key {
+        "Pacific SA Standard Time" => .Some("America/Santiago"),
+        "Pacific Standard Time" => .Some("America/Los_Angeles"),
+        "Pacific Standard Time (Mexico)" => .Some("America/Tijuana"),
+        "Pakistan Standard Time" => .Some("Asia/Karachi"),
+        "Paraguay Standard Time" => .Some("America/Asuncion"),
+        _ => .None
+    }
+}
+
+fn from_windows_81(key: str) -> Option<str> {
+    match key {
+        "Qyzylorda Standard Time" => .Some("Asia/Qyzylorda"),
+        _ => .None
+    }
+}
+
+fn from_windows_82(key: str) -> Option<str> {
+    match key {
+        "Romance Standard Time" => .Some("Europe/Paris"),
+        "Russia Time Zone 10" => .Some("Asia/Srednekolymsk"),
+        "Russia Time Zone 11" => .Some("Asia/Kamchatka"),
+        "Russia Time Zone 3" => .Some("Europe/Samara"),
+        "Russian Standard Time" => .Some("Europe/Moscow"),
+        _ => .None
+    }
+}
+
+fn from_windows_83(key: str) -> Option<str> {
+    match key {
+        "SA Eastern Standard Time" => .Some("America/Cayenne"),
+        "SA Pacific Standard Time" => .Some("America/Bogota"),
+        "SA Western Standard Time" => .Some("America/La_Paz"),
+        "SE Asia Standard Time" => .Some("Asia/Bangkok"),
+        "Saint Pierre Standard Time" => .Some("America/Miquelon"),
+        "Sakhalin Standard Time" => .Some("Asia/Sakhalin"),
+        "Samoa Standard Time" => .Some("Pacific/Apia"),
+        "Sao Tome Standard Time" => .Some("Africa/Sao_Tome"),
+        "Saratov Standard Time" => .Some("Europe/Saratov"),
+        "Singapore Standard Time" => .Some("Asia/Singapore"),
+        "South Africa Standard Time" => .Some("Africa/Johannesburg"),
+        "South Sudan Standard Time" => .Some("Africa/Juba"),
+        "Sri Lanka Standard Time" => .Some("Asia/Colombo"),
+        "Sudan Standard Time" => .Some("Africa/Khartoum"),
+        "Syria Standard Time" => .Some("Asia/Damascus"),
+        _ => .None
+    }
+}
+
+fn from_windows_84(key: str) -> Option<str> {
+    match key {
+        "Taipei Standard Time" => .Some("Asia/Taipei"),
+        "Tasmania Standard Time" => .Some("Australia/Hobart"),
+        "Tocantins Standard Time" => .Some("America/Araguaina"),
+        "Tokyo Standard Time" => .Some("Asia/Tokyo"),
+        "Tomsk Standard Time" => .Some("Asia/Tomsk"),
+        "Tonga Standard Time" => .Some("Pacific/Tongatapu"),
+        "Transbaikal Standard Time" => .Some("Asia/Chita"),
+        "Turkey Standard Time" => .Some("Europe/Istanbul"),
+        "Turks And Caicos Standard Time" => .Some("America/Grand_Turk"),
+        _ => .None
+    }
+}
+
+fn from_windows_85(key: str) -> Option<str> {
+    match key {
+        "US Eastern Standard Time" => .Some("America/Indiana/Indianapolis"),
+        "US Mountain Standard Time" => .Some("America/Phoenix"),
+        "UTC" => .Some("Etc/UTC"),
+        "UTC+12" => .Some("Etc/GMT-12"),
+        "UTC+13" => .Some("Etc/GMT-13"),
+        "UTC-02" => .Some("Etc/GMT+2"),
+        "UTC-08" => .Some("Etc/GMT+8"),
+        "UTC-09" => .Some("Etc/GMT+9"),
+        "UTC-11" => .Some("Etc/GMT+11"),
+        "Ulaanbaatar Standard Time" => .Some("Asia/Ulaanbaatar"),
+        _ => .None
+    }
+}
+
+fn from_windows_86(key: str) -> Option<str> {
+    match key {
+        "Venezuela Standard Time" => .Some("America/Caracas"),
+        "Vladivostok Standard Time" => .Some("Asia/Vladivostok"),
+        "Volgograd Standard Time" => .Some("Europe/Volgograd"),
+        _ => .None
+    }
+}
+
+fn from_windows_87(key: str) -> Option<str> {
+    match key {
+        "W. Australia Standard Time" => .Some("Australia/Perth"),
+        "W. Central Africa Standard Time" => .Some("Africa/Lagos"),
+        "W. Europe Standard Time" => .Some("Europe/Berlin"),
+        "W. Mongolia Standard Time" => .Some("Asia/Hovd"),
+        "West Asia Standard Time" => .Some("Asia/Tashkent"),
+        "West Bank Standard Time" => .Some("Asia/Hebron"),
+        "West Pacific Standard Time" => .Some("Pacific/Port_Moresby"),
+        _ => .None
+    }
+}
+
+fn from_windows_89(key: str) -> Option<str> {
+    match key {
+        "Yakutsk Standard Time" => .Some("Asia/Yakutsk"),
+        "Yukon Standard Time" => .Some("America/Whitehorse"),
+        _ => .None
+    }
+}
+
+pub fn to_windows(key: str) -> Option<str> {
+    if key == "" { return .None }
+    match key.byte(0) {
+        65 => to_windows_65(key),
+        66 => to_windows_66(key),
+        67 => to_windows_67(key),
+        69 => to_windows_69(key),
+        71 => to_windows_71(key),
+        72 => to_windows_72(key),
+        73 => to_windows_73(key),
+        74 => to_windows_74(key),
+        75 => to_windows_75(key),
+        76 => to_windows_76(key),
+        77 => to_windows_77(key),
+        78 => to_windows_78(key),
+        80 => to_windows_80(key),
+        82 => to_windows_82(key),
+        83 => to_windows_83(key),
+        84 => to_windows_84(key),
+        85 => to_windows_85(key),
+        87 => to_windows_87(key),
+        90 => to_windows_90(key),
+        _ => .None
+    }
+}
+
+fn to_windows_65(key: str) -> Option<str> {
+    match key {
+        "Africa/Abidjan" => .Some("Greenwich Standard Time"),
+        "Africa/Accra" => .Some("Greenwich Standard Time"),
+        "Africa/Addis_Ababa" => .Some("E. Africa Standard Time"),
+        "Africa/Algiers" => .Some("W. Central Africa Standard Time"),
+        "Africa/Asmara" => .Some("E. Africa Standard Time"),
+        "Africa/Asmera" => .Some("E. Africa Standard Time"),
+        "Africa/Bamako" => .Some("Greenwich Standard Time"),
+        "Africa/Bangui" => .Some("W. Central Africa Standard Time"),
+        "Africa/Banjul" => .Some("Greenwich Standard Time"),
+        "Africa/Bissau" => .Some("Greenwich Standard Time"),
+        "Africa/Blantyre" => .Some("South Africa Standard Time"),
+        "Africa/Brazzaville" => .Some("W. Central Africa Standard Time"),
+        "Africa/Bujumbura" => .Some("South Africa Standard Time"),
+        "Africa/Cairo" => .Some("Egypt Standard Time"),
+        "Africa/Casablanca" => .Some("Morocco Standard Time"),
+        "Africa/Ceuta" => .Some("Romance Standard Time"),
+        "Africa/Conakry" => .Some("Greenwich Standard Time"),
+        "Africa/Dakar" => .Some("Greenwich Standard Time"),
+        "Africa/Dar_es_Salaam" => .Some("E. Africa Standard Time"),
+        "Africa/Djibouti" => .Some("E. Africa Standard Time"),
+        "Africa/Douala" => .Some("W. Central Africa Standard Time"),
+        "Africa/El_Aaiun" => .Some("Morocco Standard Time"),
+        "Africa/Freetown" => .Some("Greenwich Standard Time"),
+        "Africa/Gaborone" => .Some("South Africa Standard Time"),
+        "Africa/Harare" => .Some("South Africa Standard Time"),
+        "Africa/Johannesburg" => .Some("South Africa Standard Time"),
+        "Africa/Juba" => .Some("South Sudan Standard Time"),
+        "Africa/Kampala" => .Some("E. Africa Standard Time"),
+        "Africa/Khartoum" => .Some("Sudan Standard Time"),
+        "Africa/Kigali" => .Some("South Africa Standard Time"),
+        "Africa/Kinshasa" => .Some("W. Central Africa Standard Time"),
+        "Africa/Lagos" => .Some("W. Central Africa Standard Time"),
+        "Africa/Libreville" => .Some("W. Central Africa Standard Time"),
+        "Africa/Lome" => .Some("Greenwich Standard Time"),
+        "Africa/Luanda" => .Some("W. Central Africa Standard Time"),
+        "Africa/Lubumbashi" => .Some("South Africa Standard Time"),
+        "Africa/Lusaka" => .Some("South Africa Standard Time"),
+        "Africa/Malabo" => .Some("W. Central Africa Standard Time"),
+        "Africa/Maputo" => .Some("South Africa Standard Time"),
+        "Africa/Maseru" => .Some("South Africa Standard Time"),
+        "Africa/Mbabane" => .Some("South Africa Standard Time"),
+        "Africa/Mogadishu" => .Some("E. Africa Standard Time"),
+        "Africa/Monrovia" => .Some("Greenwich Standard Time"),
+        "Africa/Nairobi" => .Some("E. Africa Standard Time"),
+        "Africa/Ndjamena" => .Some("W. Central Africa Standard Time"),
+        "Africa/Niamey" => .Some("W. Central Africa Standard Time"),
+        "Africa/Nouakchott" => .Some("Greenwich Standard Time"),
+        "Africa/Ouagadougou" => .Some("Greenwich Standard Time"),
+        "Africa/Porto-Novo" => .Some("W. Central Africa Standard Time"),
+        "Africa/Sao_Tome" => .Some("Sao Tome Standard Time"),
+        "Africa/Timbuktu" => .Some("Greenwich Standard Time"),
+        "Africa/Tripoli" => .Some("Libya Standard Time"),
+        "Africa/Tunis" => .Some("W. Central Africa Standard Time"),
+        "Africa/Windhoek" => .Some("Namibia Standard Time"),
+        "America/Adak" => .Some("Aleutian Standard Time"),
+        "America/Anchorage" => .Some("Alaskan Standard Time"),
+        "America/Anguilla" => .Some("SA Western Standard Time"),
+        "America/Antigua" => .Some("SA Western Standard Time"),
+        "America/Araguaina" => .Some("Tocantins Standard Time"),
+        "America/Argentina/Buenos_Aires" => .Some("Argentina Standard Time"),
+        "America/Argentina/Catamarca" => .Some("Argentina Standard Time"),
+        "America/Argentina/ComodRivadavia" => .Some("Argentina Standard Time"),
+        "America/Argentina/Cordoba" => .Some("Argentina Standard Time"),
+        "America/Argentina/Jujuy" => .Some("Argentina Standard Time"),
+        "America/Argentina/La_Rioja" => .Some("Argentina Standard Time"),
+        "America/Argentina/Mendoza" => .Some("Argentina Standard Time"),
+        "America/Argentina/Rio_Gallegos" => .Some("Argentina Standard Time"),
+        "America/Argentina/Salta" => .Some("Argentina Standard Time"),
+        "America/Argentina/San_Juan" => .Some("Argentina Standard Time"),
+        "America/Argentina/San_Luis" => .Some("Argentina Standard Time"),
+        "America/Argentina/Tucuman" => .Some("Argentina Standard Time"),
+        "America/Argentina/Ushuaia" => .Some("Argentina Standard Time"),
+        "America/Aruba" => .Some("SA Western Standard Time"),
+        "America/Asuncion" => .Some("Paraguay Standard Time"),
+        "America/Atikokan" => .Some("SA Pacific Standard Time"),
+        "America/Atka" => .Some("Aleutian Standard Time"),
+        "America/Bahia" => .Some("Bahia Standard Time"),
+        "America/Bahia_Banderas" => .Some("Central Standard Time (Mexico)"),
+        "America/Barbados" => .Some("SA Western Standard Time"),
+        "America/Belem" => .Some("SA Eastern Standard Time"),
+        "America/Belize" => .Some("Central America Standard Time"),
+        "America/Blanc-Sablon" => .Some("SA Western Standard Time"),
+        "America/Boa_Vista" => .Some("SA Western Standard Time"),
+        "America/Bogota" => .Some("SA Pacific Standard Time"),
+        "America/Boise" => .Some("Mountain Standard Time"),
+        "America/Buenos_Aires" => .Some("Argentina Standard Time"),
+        "America/Cambridge_Bay" => .Some("Mountain Standard Time"),
+        "America/Campo_Grande" => .Some("Central Brazilian Standard Time"),
+        "America/Cancun" => .Some("Eastern Standard Time (Mexico)"),
+        "America/Caracas" => .Some("Venezuela Standard Time"),
+        "America/Catamarca" => .Some("Argentina Standard Time"),
+        "America/Cayenne" => .Some("SA Eastern Standard Time"),
+        "America/Cayman" => .Some("SA Pacific Standard Time"),
+        "America/Chicago" => .Some("Central Standard Time"),
+        "America/Chihuahua" => .Some("Central Standard Time (Mexico)"),
+        "America/Ciudad_Juarez" => .Some("Mountain Standard Time"),
+        "America/Coral_Harbour" => .Some("SA Pacific Standard Time"),
+        "America/Cordoba" => .Some("Argentina Standard Time"),
+        "America/Costa_Rica" => .Some("Central America Standard Time"),
+        "America/Coyhaique" => .Some("Magallanes Standard Time"),
+        "America/Creston" => .Some("US Mountain Standard Time"),
+        "America/Cuiaba" => .Some("Central Brazilian Standard Time"),
+        "America/Curacao" => .Some("SA Western Standard Time"),
+        "America/Danmarkshavn" => .Some("Greenwich Standard Time"),
+        "America/Dawson" => .Some("Yukon Standard Time"),
+        "America/Dawson_Creek" => .Some("US Mountain Standard Time"),
+        "America/Denver" => .Some("Mountain Standard Time"),
+        "America/Detroit" => .Some("Eastern Standard Time"),
+        "America/Dominica" => .Some("SA Western Standard Time"),
+        "America/Edmonton" => .Some("Alberta Standard Time"),
+        "America/Eirunepe" => .Some("SA Pacific Standard Time"),
+        "America/El_Salvador" => .Some("Central America Standard Time"),
+        "America/Ensenada" => .Some("Pacific Standard Time (Mexico)"),
+        "America/Fort_Nelson" => .Some("US Mountain Standard Time"),
+        "America/Fort_Wayne" => .Some("US Eastern Standard Time"),
+        "America/Fortaleza" => .Some("SA Eastern Standard Time"),
+        "America/Glace_Bay" => .Some("Atlantic Standard Time"),
+        "America/Godthab" => .Some("Greenland Standard Time"),
+        "America/Goose_Bay" => .Some("Atlantic Standard Time"),
+        "America/Grand_Turk" => .Some("Turks And Caicos Standard Time"),
+        "America/Grenada" => .Some("SA Western Standard Time"),
+        "America/Guadeloupe" => .Some("SA Western Standard Time"),
+        "America/Guatemala" => .Some("Central America Standard Time"),
+        "America/Guayaquil" => .Some("SA Pacific Standard Time"),
+        "America/Guyana" => .Some("SA Western Standard Time"),
+        "America/Halifax" => .Some("Atlantic Standard Time"),
+        "America/Havana" => .Some("Cuba Standard Time"),
+        "America/Hermosillo" => .Some("US Mountain Standard Time"),
+        "America/Indiana/Indianapolis" => .Some("US Eastern Standard Time"),
+        "America/Indiana/Knox" => .Some("Central Standard Time"),
+        "America/Indiana/Marengo" => .Some("US Eastern Standard Time"),
+        "America/Indiana/Petersburg" => .Some("Eastern Standard Time"),
+        "America/Indiana/Tell_City" => .Some("Central Standard Time"),
+        "America/Indiana/Vevay" => .Some("US Eastern Standard Time"),
+        "America/Indiana/Vincennes" => .Some("Eastern Standard Time"),
+        "America/Indiana/Winamac" => .Some("Eastern Standard Time"),
+        "America/Indianapolis" => .Some("US Eastern Standard Time"),
+        "America/Inuvik" => .Some("Alberta Standard Time"),
+        "America/Iqaluit" => .Some("Eastern Standard Time"),
+        "America/Jamaica" => .Some("SA Pacific Standard Time"),
+        "America/Jujuy" => .Some("Argentina Standard Time"),
+        "America/Juneau" => .Some("Alaskan Standard Time"),
+        "America/Kentucky/Louisville" => .Some("Eastern Standard Time"),
+        "America/Kentucky/Monticello" => .Some("Eastern Standard Time"),
+        "America/Knox_IN" => .Some("Central Standard Time"),
+        "America/Kralendijk" => .Some("SA Western Standard Time"),
+        "America/La_Paz" => .Some("SA Western Standard Time"),
+        "America/Lima" => .Some("SA Pacific Standard Time"),
+        "America/Los_Angeles" => .Some("Pacific Standard Time"),
+        "America/Louisville" => .Some("Eastern Standard Time"),
+        "America/Lower_Princes" => .Some("SA Western Standard Time"),
+        "America/Maceio" => .Some("SA Eastern Standard Time"),
+        "America/Managua" => .Some("Central America Standard Time"),
+        "America/Manaus" => .Some("SA Western Standard Time"),
+        "America/Marigot" => .Some("SA Western Standard Time"),
+        "America/Martinique" => .Some("SA Western Standard Time"),
+        "America/Matamoros" => .Some("Central Standard Time"),
+        "America/Mazatlan" => .Some("Mountain Standard Time (Mexico)"),
+        "America/Mendoza" => .Some("Argentina Standard Time"),
+        "America/Menominee" => .Some("Central Standard Time"),
+        "America/Merida" => .Some("Central Standard Time (Mexico)"),
+        "America/Metlakatla" => .Some("Alaskan Standard Time"),
+        "America/Mexico_City" => .Some("Central Standard Time (Mexico)"),
+        "America/Miquelon" => .Some("Saint Pierre Standard Time"),
+        "America/Moncton" => .Some("Atlantic Standard Time"),
+        "America/Monterrey" => .Some("Central Standard Time (Mexico)"),
+        "America/Montevideo" => .Some("Montevideo Standard Time"),
+        "America/Montreal" => .Some("Eastern Standard Time"),
+        "America/Montserrat" => .Some("SA Western Standard Time"),
+        "America/Nassau" => .Some("Eastern Standard Time"),
+        "America/New_York" => .Some("Eastern Standard Time"),
+        "America/Nipigon" => .Some("Eastern Standard Time"),
+        "America/Nome" => .Some("Alaskan Standard Time"),
+        "America/Noronha" => .Some("UTC-02"),
+        "America/North_Dakota/Beulah" => .Some("Central Standard Time"),
+        "America/North_Dakota/Center" => .Some("Central Standard Time"),
+        "America/North_Dakota/New_Salem" => .Some("Central Standard Time"),
+        "America/Nuuk" => .Some("Greenland Standard Time"),
+        "America/Ojinaga" => .Some("Central Standard Time"),
+        "America/Panama" => .Some("SA Pacific Standard Time"),
+        "America/Pangnirtung" => .Some("Eastern Standard Time"),
+        "America/Paramaribo" => .Some("SA Eastern Standard Time"),
+        "America/Phoenix" => .Some("US Mountain Standard Time"),
+        "America/Port-au-Prince" => .Some("Haiti Standard Time"),
+        "America/Port_of_Spain" => .Some("SA Western Standard Time"),
+        "America/Porto_Acre" => .Some("SA Pacific Standard Time"),
+        "America/Porto_Velho" => .Some("SA Western Standard Time"),
+        "America/Puerto_Rico" => .Some("SA Western Standard Time"),
+        "America/Punta_Arenas" => .Some("Magallanes Standard Time"),
+        "America/Rainy_River" => .Some("Manitoba Standard Time"),
+        "America/Rankin_Inlet" => .Some("Central Standard Time"),
+        "America/Recife" => .Some("SA Eastern Standard Time"),
+        "America/Regina" => .Some("Canada Central Standard Time"),
+        "America/Resolute" => .Some("Central Standard Time"),
+        "America/Rio_Branco" => .Some("SA Pacific Standard Time"),
+        "America/Rosario" => .Some("Argentina Standard Time"),
+        "America/Santa_Isabel" => .Some("Pacific Standard Time (Mexico)"),
+        "America/Santarem" => .Some("SA Eastern Standard Time"),
+        "America/Santiago" => .Some("Pacific SA Standard Time"),
+        "America/Santo_Domingo" => .Some("SA Western Standard Time"),
+        "America/Sao_Paulo" => .Some("E. South America Standard Time"),
+        "America/Scoresbysund" => .Some("Azores Standard Time"),
+        "America/Shiprock" => .Some("Mountain Standard Time"),
+        "America/Sitka" => .Some("Alaskan Standard Time"),
+        "America/St_Barthelemy" => .Some("SA Western Standard Time"),
+        "America/St_Johns" => .Some("Newfoundland Standard Time"),
+        "America/St_Kitts" => .Some("SA Western Standard Time"),
+        "America/St_Lucia" => .Some("SA Western Standard Time"),
+        "America/St_Thomas" => .Some("SA Western Standard Time"),
+        "America/St_Vincent" => .Some("SA Western Standard Time"),
+        "America/Swift_Current" => .Some("Canada Central Standard Time"),
+        "America/Tegucigalpa" => .Some("Central America Standard Time"),
+        "America/Thule" => .Some("Atlantic Standard Time"),
+        "America/Thunder_Bay" => .Some("Eastern Standard Time"),
+        "America/Tijuana" => .Some("Pacific Standard Time (Mexico)"),
+        "America/Toronto" => .Some("Eastern Standard Time"),
+        "America/Tortola" => .Some("SA Western Standard Time"),
+        "America/Vancouver" => .Some("British Columbia Standard Time"),
+        "America/Virgin" => .Some("SA Western Standard Time"),
+        "America/Whitehorse" => .Some("Yukon Standard Time"),
+        "America/Winnipeg" => .Some("Manitoba Standard Time"),
+        "America/Yakutat" => .Some("Alaskan Standard Time"),
+        "America/Yellowknife" => .Some("Alberta Standard Time"),
+        "Antarctica/Casey" => .Some("Central Pacific Standard Time"),
+        "Antarctica/Davis" => .Some("SE Asia Standard Time"),
+        "Antarctica/DumontDUrville" => .Some("West Pacific Standard Time"),
+        "Antarctica/Macquarie" => .Some("Tasmania Standard Time"),
+        "Antarctica/Mawson" => .Some("West Asia Standard Time"),
+        "Antarctica/McMurdo" => .Some("New Zealand Standard Time"),
+        "Antarctica/Palmer" => .Some("SA Eastern Standard Time"),
+        "Antarctica/Rothera" => .Some("SA Eastern Standard Time"),
+        "Antarctica/South_Pole" => .Some("New Zealand Standard Time"),
+        "Antarctica/Syowa" => .Some("E. Africa Standard Time"),
+        "Antarctica/Vostok" => .Some("Central Asia Standard Time"),
+        "Arctic/Longyearbyen" => .Some("W. Europe Standard Time"),
+        "Asia/Aden" => .Some("Arab Standard Time"),
+        "Asia/Almaty" => .Some("West Asia Standard Time"),
+        "Asia/Amman" => .Some("Jordan Standard Time"),
+        "Asia/Anadyr" => .Some("Russia Time Zone 11"),
+        "Asia/Aqtau" => .Some("West Asia Standard Time"),
+        "Asia/Aqtobe" => .Some("West Asia Standard Time"),
+        "Asia/Ashgabat" => .Some("West Asia Standard Time"),
+        "Asia/Ashkhabad" => .Some("West Asia Standard Time"),
+        "Asia/Atyrau" => .Some("West Asia Standard Time"),
+        "Asia/Baghdad" => .Some("Arabic Standard Time"),
+        "Asia/Bahrain" => .Some("Arab Standard Time"),
+        "Asia/Baku" => .Some("Azerbaijan Standard Time"),
+        "Asia/Bangkok" => .Some("SE Asia Standard Time"),
+        "Asia/Barnaul" => .Some("Altai Standard Time"),
+        "Asia/Beirut" => .Some("Middle East Standard Time"),
+        "Asia/Bishkek" => .Some("Central Asia Standard Time"),
+        "Asia/Brunei" => .Some("Singapore Standard Time"),
+        "Asia/Calcutta" => .Some("India Standard Time"),
+        "Asia/Chita" => .Some("Transbaikal Standard Time"),
+        "Asia/Choibalsan" => .Some("Ulaanbaatar Standard Time"),
+        "Asia/Chongqing" => .Some("China Standard Time"),
+        "Asia/Chungking" => .Some("China Standard Time"),
+        "Asia/Colombo" => .Some("Sri Lanka Standard Time"),
+        "Asia/Dacca" => .Some("Bangladesh Standard Time"),
+        "Asia/Damascus" => .Some("Syria Standard Time"),
+        "Asia/Dhaka" => .Some("Bangladesh Standard Time"),
+        "Asia/Dili" => .Some("Tokyo Standard Time"),
+        "Asia/Dubai" => .Some("Arabian Standard Time"),
+        "Asia/Dushanbe" => .Some("West Asia Standard Time"),
+        "Asia/Famagusta" => .Some("GTB Standard Time"),
+        "Asia/Gaza" => .Some("West Bank Standard Time"),
+        "Asia/Harbin" => .Some("China Standard Time"),
+        "Asia/Hebron" => .Some("West Bank Standard Time"),
+        "Asia/Ho_Chi_Minh" => .Some("SE Asia Standard Time"),
+        "Asia/Hong_Kong" => .Some("China Standard Time"),
+        "Asia/Hovd" => .Some("W. Mongolia Standard Time"),
+        "Asia/Irkutsk" => .Some("North Asia East Standard Time"),
+        "Asia/Istanbul" => .Some("Turkey Standard Time"),
+        "Asia/Jakarta" => .Some("SE Asia Standard Time"),
+        "Asia/Jayapura" => .Some("Tokyo Standard Time"),
+        "Asia/Jerusalem" => .Some("Israel Standard Time"),
+        "Asia/Kabul" => .Some("Afghanistan Standard Time"),
+        "Asia/Kamchatka" => .Some("Russia Time Zone 11"),
+        "Asia/Karachi" => .Some("Pakistan Standard Time"),
+        "Asia/Kashgar" => .Some("Central Asia Standard Time"),
+        "Asia/Kathmandu" => .Some("Nepal Standard Time"),
+        "Asia/Katmandu" => .Some("Nepal Standard Time"),
+        "Asia/Khandyga" => .Some("Yakutsk Standard Time"),
+        "Asia/Kolkata" => .Some("India Standard Time"),
+        "Asia/Krasnoyarsk" => .Some("North Asia Standard Time"),
+        "Asia/Kuala_Lumpur" => .Some("Singapore Standard Time"),
+        "Asia/Kuching" => .Some("Singapore Standard Time"),
+        "Asia/Kuwait" => .Some("Arab Standard Time"),
+        "Asia/Macao" => .Some("China Standard Time"),
+        "Asia/Macau" => .Some("China Standard Time"),
+        "Asia/Magadan" => .Some("Magadan Standard Time"),
+        "Asia/Makassar" => .Some("Singapore Standard Time"),
+        "Asia/Manila" => .Some("Singapore Standard Time"),
+        "Asia/Muscat" => .Some("Arabian Standard Time"),
+        "Asia/Nicosia" => .Some("GTB Standard Time"),
+        "Asia/Novokuznetsk" => .Some("North Asia Standard Time"),
+        "Asia/Novosibirsk" => .Some("N. Central Asia Standard Time"),
+        "Asia/Omsk" => .Some("Omsk Standard Time"),
+        "Asia/Oral" => .Some("West Asia Standard Time"),
+        "Asia/Phnom_Penh" => .Some("SE Asia Standard Time"),
+        "Asia/Pontianak" => .Some("SE Asia Standard Time"),
+        "Asia/Pyongyang" => .Some("North Korea Standard Time"),
+        "Asia/Qatar" => .Some("Arab Standard Time"),
+        "Asia/Qostanay" => .Some("West Asia Standard Time"),
+        "Asia/Qyzylorda" => .Some("Qyzylorda Standard Time"),
+        "Asia/Rangoon" => .Some("Myanmar Standard Time"),
+        "Asia/Riyadh" => .Some("Arab Standard Time"),
+        "Asia/Saigon" => .Some("SE Asia Standard Time"),
+        "Asia/Sakhalin" => .Some("Sakhalin Standard Time"),
+        "Asia/Samarkand" => .Some("West Asia Standard Time"),
+        "Asia/Seoul" => .Some("Korea Standard Time"),
+        "Asia/Shanghai" => .Some("China Standard Time"),
+        "Asia/Singapore" => .Some("Singapore Standard Time"),
+        "Asia/Srednekolymsk" => .Some("Russia Time Zone 10"),
+        "Asia/Taipei" => .Some("Taipei Standard Time"),
+        "Asia/Tashkent" => .Some("West Asia Standard Time"),
+        "Asia/Tbilisi" => .Some("Georgian Standard Time"),
+        "Asia/Tehran" => .Some("Iran Standard Time"),
+        "Asia/Tel_Aviv" => .Some("Israel Standard Time"),
+        "Asia/Thimbu" => .Some("Bangladesh Standard Time"),
+        "Asia/Thimphu" => .Some("Bangladesh Standard Time"),
+        "Asia/Tokyo" => .Some("Tokyo Standard Time"),
+        "Asia/Tomsk" => .Some("Tomsk Standard Time"),
+        "Asia/Ujung_Pandang" => .Some("Singapore Standard Time"),
+        "Asia/Ulaanbaatar" => .Some("Ulaanbaatar Standard Time"),
+        "Asia/Ulan_Bator" => .Some("Ulaanbaatar Standard Time"),
+        "Asia/Urumqi" => .Some("Central Asia Standard Time"),
+        "Asia/Ust-Nera" => .Some("Vladivostok Standard Time"),
+        "Asia/Vientiane" => .Some("SE Asia Standard Time"),
+        "Asia/Vladivostok" => .Some("Vladivostok Standard Time"),
+        "Asia/Yakutsk" => .Some("Yakutsk Standard Time"),
+        "Asia/Yangon" => .Some("Myanmar Standard Time"),
+        "Asia/Yekaterinburg" => .Some("Ekaterinburg Standard Time"),
+        "Asia/Yerevan" => .Some("Caucasus Standard Time"),
+        "Atlantic/Azores" => .Some("Azores Standard Time"),
+        "Atlantic/Bermuda" => .Some("Atlantic Standard Time"),
+        "Atlantic/Canary" => .Some("GMT Standard Time"),
+        "Atlantic/Cape_Verde" => .Some("Cape Verde Standard Time"),
+        "Atlantic/Faeroe" => .Some("GMT Standard Time"),
+        "Atlantic/Faroe" => .Some("GMT Standard Time"),
+        "Atlantic/Jan_Mayen" => .Some("W. Europe Standard Time"),
+        "Atlantic/Madeira" => .Some("GMT Standard Time"),
+        "Atlantic/Reykjavik" => .Some("Greenwich Standard Time"),
+        "Atlantic/South_Georgia" => .Some("UTC-02"),
+        "Atlantic/St_Helena" => .Some("Greenwich Standard Time"),
+        "Atlantic/Stanley" => .Some("SA Eastern Standard Time"),
+        "Australia/ACT" => .Some("AUS Eastern Standard Time"),
+        "Australia/Adelaide" => .Some("Cen. Australia Standard Time"),
+        "Australia/Brisbane" => .Some("E. Australia Standard Time"),
+        "Australia/Broken_Hill" => .Some("Cen. Australia Standard Time"),
+        "Australia/Canberra" => .Some("AUS Eastern Standard Time"),
+        "Australia/Currie" => .Some("Tasmania Standard Time"),
+        "Australia/Darwin" => .Some("AUS Central Standard Time"),
+        "Australia/Eucla" => .Some("Aus Central W. Standard Time"),
+        "Australia/Hobart" => .Some("Tasmania Standard Time"),
+        "Australia/LHI" => .Some("Lord Howe Standard Time"),
+        "Australia/Lindeman" => .Some("E. Australia Standard Time"),
+        "Australia/Lord_Howe" => .Some("Lord Howe Standard Time"),
+        "Australia/Melbourne" => .Some("AUS Eastern Standard Time"),
+        "Australia/NSW" => .Some("AUS Eastern Standard Time"),
+        "Australia/North" => .Some("AUS Central Standard Time"),
+        "Australia/Perth" => .Some("W. Australia Standard Time"),
+        "Australia/Queensland" => .Some("E. Australia Standard Time"),
+        "Australia/South" => .Some("Cen. Australia Standard Time"),
+        "Australia/Sydney" => .Some("AUS Eastern Standard Time"),
+        "Australia/Tasmania" => .Some("Tasmania Standard Time"),
+        "Australia/Victoria" => .Some("AUS Eastern Standard Time"),
+        "Australia/West" => .Some("W. Australia Standard Time"),
+        "Australia/Yancowinna" => .Some("Cen. Australia Standard Time"),
+        _ => .None
+    }
+}
+
+fn to_windows_66(key: str) -> Option<str> {
+    match key {
+        "Brazil/Acre" => .Some("SA Pacific Standard Time"),
+        "Brazil/DeNoronha" => .Some("UTC-02"),
+        "Brazil/East" => .Some("E. South America Standard Time"),
+        "Brazil/West" => .Some("SA Western Standard Time"),
+        _ => .None
+    }
+}
+
+fn to_windows_67(key: str) -> Option<str> {
+    match key {
+        "CET" => .Some("Romance Standard Time"),
+        "Canada/Atlantic" => .Some("Atlantic Standard Time"),
+        "Canada/Central" => .Some("Manitoba Standard Time"),
+        "Canada/East-Saskatchewan" => .Some("Canada Central Standard Time"),
+        "Canada/Eastern" => .Some("Eastern Standard Time"),
+        "Canada/Mountain" => .Some("Alberta Standard Time"),
+        "Canada/Newfoundland" => .Some("Newfoundland Standard Time"),
+        "Canada/Pacific" => .Some("British Columbia Standard Time"),
+        "Canada/Saskatchewan" => .Some("Canada Central Standard Time"),
+        "Canada/Yukon" => .Some("Yukon Standard Time"),
+        "Chile/Continental" => .Some("Pacific SA Standard Time"),
+        "Chile/EasterIsland" => .Some("Easter Island Standard Time"),
+        "Cuba" => .Some("Cuba Standard Time"),
+        _ => .None
+    }
+}
+
+fn to_windows_69(key: str) -> Option<str> {
+    match key {
+        "EET" => .Some("GTB Standard Time"),
+        "EST" => .Some("SA Pacific Standard Time"),
+        "Egypt" => .Some("Egypt Standard Time"),
+        "Eire" => .Some("GMT Standard Time"),
+        "Etc/GMT" => .Some("UTC"),
+        "Etc/GMT+0" => .Some("UTC"),
+        "Etc/GMT+1" => .Some("Cape Verde Standard Time"),
+        "Etc/GMT+10" => .Some("Hawaiian Standard Time"),
+        "Etc/GMT+11" => .Some("UTC-11"),
+        "Etc/GMT+12" => .Some("Dateline Standard Time"),
+        "Etc/GMT+2" => .Some("UTC-02"),
+        "Etc/GMT+3" => .Some("SA Eastern Standard Time"),
+        "Etc/GMT+4" => .Some("SA Western Standard Time"),
+        "Etc/GMT+5" => .Some("SA Pacific Standard Time"),
+        "Etc/GMT+6" => .Some("Central America Standard Time"),
+        "Etc/GMT+7" => .Some("US Mountain Standard Time"),
+        "Etc/GMT+8" => .Some("UTC-08"),
+        "Etc/GMT+9" => .Some("UTC-09"),
+        "Etc/GMT-0" => .Some("UTC"),
+        "Etc/GMT-1" => .Some("W. Central Africa Standard Time"),
+        "Etc/GMT-10" => .Some("West Pacific Standard Time"),
+        "Etc/GMT-11" => .Some("Central Pacific Standard Time"),
+        "Etc/GMT-12" => .Some("UTC+12"),
+        "Etc/GMT-13" => .Some("UTC+13"),
+        "Etc/GMT-14" => .Some("Line Islands Standard Time"),
+        "Etc/GMT-2" => .Some("South Africa Standard Time"),
+        "Etc/GMT-3" => .Some("E. Africa Standard Time"),
+        "Etc/GMT-4" => .Some("Arabian Standard Time"),
+        "Etc/GMT-5" => .Some("West Asia Standard Time"),
+        "Etc/GMT-6" => .Some("Central Asia Standard Time"),
+        "Etc/GMT-7" => .Some("SE Asia Standard Time"),
+        "Etc/GMT-8" => .Some("Singapore Standard Time"),
+        "Etc/GMT-9" => .Some("Tokyo Standard Time"),
+        "Etc/GMT0" => .Some("UTC"),
+        "Etc/Greenwich" => .Some("UTC"),
+        "Etc/UCT" => .Some("UTC"),
+        "Etc/UTC" => .Some("UTC"),
+        "Etc/Universal" => .Some("UTC"),
+        "Etc/Zulu" => .Some("UTC"),
+        "Europe/Amsterdam" => .Some("W. Europe Standard Time"),
+        "Europe/Andorra" => .Some("W. Europe Standard Time"),
+        "Europe/Astrakhan" => .Some("Astrakhan Standard Time"),
+        "Europe/Athens" => .Some("GTB Standard Time"),
+        "Europe/Belfast" => .Some("GMT Standard Time"),
+        "Europe/Belgrade" => .Some("Central Europe Standard Time"),
+        "Europe/Berlin" => .Some("W. Europe Standard Time"),
+        "Europe/Bratislava" => .Some("Central Europe Standard Time"),
+        "Europe/Brussels" => .Some("Romance Standard Time"),
+        "Europe/Bucharest" => .Some("GTB Standard Time"),
+        "Europe/Budapest" => .Some("Central Europe Standard Time"),
+        "Europe/Busingen" => .Some("W. Europe Standard Time"),
+        "Europe/Chisinau" => .Some("E. Europe Standard Time"),
+        "Europe/Copenhagen" => .Some("Romance Standard Time"),
+        "Europe/Dublin" => .Some("GMT Standard Time"),
+        "Europe/Gibraltar" => .Some("W. Europe Standard Time"),
+        "Europe/Guernsey" => .Some("GMT Standard Time"),
+        "Europe/Helsinki" => .Some("FLE Standard Time"),
+        "Europe/Isle_of_Man" => .Some("GMT Standard Time"),
+        "Europe/Istanbul" => .Some("Turkey Standard Time"),
+        "Europe/Jersey" => .Some("GMT Standard Time"),
+        "Europe/Kaliningrad" => .Some("Kaliningrad Standard Time"),
+        "Europe/Kiev" => .Some("FLE Standard Time"),
+        "Europe/Kirov" => .Some("Russian Standard Time"),
+        "Europe/Kyiv" => .Some("FLE Standard Time"),
+        "Europe/Lisbon" => .Some("GMT Standard Time"),
+        "Europe/Ljubljana" => .Some("Central Europe Standard Time"),
+        "Europe/London" => .Some("GMT Standard Time"),
+        "Europe/Luxembourg" => .Some("W. Europe Standard Time"),
+        "Europe/Madrid" => .Some("Romance Standard Time"),
+        "Europe/Malta" => .Some("W. Europe Standard Time"),
+        "Europe/Mariehamn" => .Some("FLE Standard Time"),
+        "Europe/Minsk" => .Some("Belarus Standard Time"),
+        "Europe/Monaco" => .Some("W. Europe Standard Time"),
+        "Europe/Moscow" => .Some("Russian Standard Time"),
+        "Europe/Nicosia" => .Some("GTB Standard Time"),
+        "Europe/Oslo" => .Some("W. Europe Standard Time"),
+        "Europe/Paris" => .Some("Romance Standard Time"),
+        "Europe/Podgorica" => .Some("Central Europe Standard Time"),
+        "Europe/Prague" => .Some("Central Europe Standard Time"),
+        "Europe/Riga" => .Some("FLE Standard Time"),
+        "Europe/Rome" => .Some("W. Europe Standard Time"),
+        "Europe/Samara" => .Some("Russia Time Zone 3"),
+        "Europe/San_Marino" => .Some("W. Europe Standard Time"),
+        "Europe/Sarajevo" => .Some("Central European Standard Time"),
+        "Europe/Saratov" => .Some("Saratov Standard Time"),
+        "Europe/Simferopol" => .Some("Russian Standard Time"),
+        "Europe/Skopje" => .Some("Central European Standard Time"),
+        "Europe/Sofia" => .Some("FLE Standard Time"),
+        "Europe/Stockholm" => .Some("W. Europe Standard Time"),
+        "Europe/Tallinn" => .Some("FLE Standard Time"),
+        "Europe/Tirane" => .Some("Central Europe Standard Time"),
+        "Europe/Tiraspol" => .Some("E. Europe Standard Time"),
+        "Europe/Ulyanovsk" => .Some("Astrakhan Standard Time"),
+        "Europe/Uzhgorod" => .Some("FLE Standard Time"),
+        "Europe/Vaduz" => .Some("W. Europe Standard Time"),
+        "Europe/Vatican" => .Some("W. Europe Standard Time"),
+        "Europe/Vienna" => .Some("W. Europe Standard Time"),
+        "Europe/Vilnius" => .Some("FLE Standard Time"),
+        "Europe/Volgograd" => .Some("Volgograd Standard Time"),
+        "Europe/Warsaw" => .Some("Central European Standard Time"),
+        "Europe/Zagreb" => .Some("Central European Standard Time"),
+        "Europe/Zaporozhye" => .Some("FLE Standard Time"),
+        "Europe/Zurich" => .Some("W. Europe Standard Time"),
+        _ => .None
+    }
+}
+
+fn to_windows_71(key: str) -> Option<str> {
+    match key {
+        "GB" => .Some("GMT Standard Time"),
+        "GB-Eire" => .Some("GMT Standard Time"),
+        "GMT" => .Some("UTC"),
+        "GMT+0" => .Some("UTC"),
+        "GMT-0" => .Some("UTC"),
+        "GMT0" => .Some("UTC"),
+        "Greenwich" => .Some("UTC"),
+        _ => .None
+    }
+}
+
+fn to_windows_72(key: str) -> Option<str> {
+    match key {
+        "HST" => .Some("Hawaiian Standard Time"),
+        "Hongkong" => .Some("China Standard Time"),
+        _ => .None
+    }
+}
+
+fn to_windows_73(key: str) -> Option<str> {
+    match key {
+        "Iceland" => .Some("Greenwich Standard Time"),
+        "Indian/Antananarivo" => .Some("E. Africa Standard Time"),
+        "Indian/Chagos" => .Some("Central Asia Standard Time"),
+        "Indian/Christmas" => .Some("SE Asia Standard Time"),
+        "Indian/Cocos" => .Some("Myanmar Standard Time"),
+        "Indian/Comoro" => .Some("E. Africa Standard Time"),
+        "Indian/Kerguelen" => .Some("West Asia Standard Time"),
+        "Indian/Mahe" => .Some("Mauritius Standard Time"),
+        "Indian/Maldives" => .Some("West Asia Standard Time"),
+        "Indian/Mauritius" => .Some("Mauritius Standard Time"),
+        "Indian/Mayotte" => .Some("E. Africa Standard Time"),
+        "Indian/Reunion" => .Some("Mauritius Standard Time"),
+        "Iran" => .Some("Iran Standard Time"),
+        "Israel" => .Some("Israel Standard Time"),
+        _ => .None
+    }
+}
+
+fn to_windows_74(key: str) -> Option<str> {
+    match key {
+        "Jamaica" => .Some("SA Pacific Standard Time"),
+        "Japan" => .Some("Tokyo Standard Time"),
+        _ => .None
+    }
+}
+
+fn to_windows_75(key: str) -> Option<str> {
+    match key {
+        "Kwajalein" => .Some("UTC+12"),
+        _ => .None
+    }
+}
+
+fn to_windows_76(key: str) -> Option<str> {
+    match key {
+        "Libya" => .Some("Libya Standard Time"),
+        _ => .None
+    }
+}
+
+fn to_windows_77(key: str) -> Option<str> {
+    match key {
+        "MET" => .Some("Romance Standard Time"),
+        "MST" => .Some("US Mountain Standard Time"),
+        "Mexico/BajaNorte" => .Some("Pacific Standard Time (Mexico)"),
+        "Mexico/BajaSur" => .Some("Mountain Standard Time (Mexico)"),
+        "Mexico/General" => .Some("Central Standard Time (Mexico)"),
+        _ => .None
+    }
+}
+
+fn to_windows_78(key: str) -> Option<str> {
+    match key {
+        "NZ" => .Some("New Zealand Standard Time"),
+        "NZ-CHAT" => .Some("Chatham Islands Standard Time"),
+        "Navajo" => .Some("Mountain Standard Time"),
+        _ => .None
+    }
+}
+
+fn to_windows_80(key: str) -> Option<str> {
+    match key {
+        "PRC" => .Some("China Standard Time"),
+        "Pacific/Apia" => .Some("Samoa Standard Time"),
+        "Pacific/Auckland" => .Some("New Zealand Standard Time"),
+        "Pacific/Bougainville" => .Some("Bougainville Standard Time"),
+        "Pacific/Chatham" => .Some("Chatham Islands Standard Time"),
+        "Pacific/Chuuk" => .Some("West Pacific Standard Time"),
+        "Pacific/Easter" => .Some("Easter Island Standard Time"),
+        "Pacific/Efate" => .Some("Central Pacific Standard Time"),
+        "Pacific/Enderbury" => .Some("UTC+13"),
+        "Pacific/Fakaofo" => .Some("UTC+13"),
+        "Pacific/Fiji" => .Some("Fiji Standard Time"),
+        "Pacific/Funafuti" => .Some("UTC+12"),
+        "Pacific/Galapagos" => .Some("Central America Standard Time"),
+        "Pacific/Gambier" => .Some("UTC-09"),
+        "Pacific/Guadalcanal" => .Some("Central Pacific Standard Time"),
+        "Pacific/Guam" => .Some("West Pacific Standard Time"),
+        "Pacific/Honolulu" => .Some("Hawaiian Standard Time"),
+        "Pacific/Johnston" => .Some("Hawaiian Standard Time"),
+        "Pacific/Kanton" => .Some("UTC+13"),
+        "Pacific/Kiritimati" => .Some("Line Islands Standard Time"),
+        "Pacific/Kosrae" => .Some("Central Pacific Standard Time"),
+        "Pacific/Kwajalein" => .Some("UTC+12"),
+        "Pacific/Majuro" => .Some("UTC+12"),
+        "Pacific/Marquesas" => .Some("Marquesas Standard Time"),
+        "Pacific/Midway" => .Some("UTC-11"),
+        "Pacific/Nauru" => .Some("UTC+12"),
+        "Pacific/Niue" => .Some("UTC-11"),
+        "Pacific/Norfolk" => .Some("Norfolk Standard Time"),
+        "Pacific/Noumea" => .Some("Central Pacific Standard Time"),
+        "Pacific/Pago_Pago" => .Some("UTC-11"),
+        "Pacific/Palau" => .Some("Tokyo Standard Time"),
+        "Pacific/Pitcairn" => .Some("UTC-08"),
+        "Pacific/Pohnpei" => .Some("Central Pacific Standard Time"),
+        "Pacific/Ponape" => .Some("Central Pacific Standard Time"),
+        "Pacific/Port_Moresby" => .Some("West Pacific Standard Time"),
+        "Pacific/Rarotonga" => .Some("Hawaiian Standard Time"),
+        "Pacific/Saipan" => .Some("West Pacific Standard Time"),
+        "Pacific/Samoa" => .Some("UTC-11"),
+        "Pacific/Tahiti" => .Some("Hawaiian Standard Time"),
+        "Pacific/Tarawa" => .Some("UTC+12"),
+        "Pacific/Tongatapu" => .Some("Tonga Standard Time"),
+        "Pacific/Truk" => .Some("West Pacific Standard Time"),
+        "Pacific/Wake" => .Some("UTC+12"),
+        "Pacific/Wallis" => .Some("UTC+12"),
+        "Pacific/Yap" => .Some("West Pacific Standard Time"),
+        "Poland" => .Some("Central European Standard Time"),
+        "Portugal" => .Some("GMT Standard Time"),
+        _ => .None
+    }
+}
+
+fn to_windows_82(key: str) -> Option<str> {
+    match key {
+        "ROC" => .Some("Taipei Standard Time"),
+        "ROK" => .Some("Korea Standard Time"),
+        _ => .None
+    }
+}
+
+fn to_windows_83(key: str) -> Option<str> {
+    match key {
+        "Singapore" => .Some("Singapore Standard Time"),
+        _ => .None
+    }
+}
+
+fn to_windows_84(key: str) -> Option<str> {
+    match key {
+        "Turkey" => .Some("Turkey Standard Time"),
+        _ => .None
+    }
+}
+
+fn to_windows_85(key: str) -> Option<str> {
+    match key {
+        "UCT" => .Some("UTC"),
+        "US/Alaska" => .Some("Alaskan Standard Time"),
+        "US/Aleutian" => .Some("Aleutian Standard Time"),
+        "US/Arizona" => .Some("US Mountain Standard Time"),
+        "US/Central" => .Some("Central Standard Time"),
+        "US/East-Indiana" => .Some("US Eastern Standard Time"),
+        "US/Eastern" => .Some("Eastern Standard Time"),
+        "US/Hawaii" => .Some("Hawaiian Standard Time"),
+        "US/Indiana-Starke" => .Some("Central Standard Time"),
+        "US/Michigan" => .Some("Eastern Standard Time"),
+        "US/Mountain" => .Some("Mountain Standard Time"),
+        "US/Pacific" => .Some("Pacific Standard Time"),
+        "US/Pacific-New" => .Some("Pacific Standard Time"),
+        "US/Samoa" => .Some("UTC-11"),
+        "UTC" => .Some("UTC"),
+        "Universal" => .Some("UTC"),
+        _ => .None
+    }
+}
+
+fn to_windows_87(key: str) -> Option<str> {
+    match key {
+        "W-SU" => .Some("Russian Standard Time"),
+        "WET" => .Some("GMT Standard Time"),
+        _ => .None
+    }
+}
+
+fn to_windows_90(key: str) -> Option<str> {
+    match key {
+        "Zulu" => .Some("UTC"),
+        _ => .None
+    }
+}

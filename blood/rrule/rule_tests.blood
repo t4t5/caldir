@@ -26,7 +26,7 @@ test "filters on last weekdays and negative month days" {
 }
 
 test "invalid or unsupported rules fail explicitly" {
-    for rule in ["FREQ=DAILY;INTERVAL=0", "FREQ=DAILY;BYHOUR=1", "FREQ=DAILY;COUNT=2;UNTIL=20260301",
+    for rule in ["FREQ=DAILY;INTERVAL=0", "FREQ=DAILY;BYHOUR=24", "FREQ=DAILY;COUNT=2;UNTIL=20260301",
                  "FREQ=WEEKLY;BYDAY=1MO", "FREQ=MONTHLY;BYDAY=0FR", "FREQ=DAILY;COUNT=0"] {
         let rejected = try {
             let _ = parse(rule)?
@@ -55,4 +55,56 @@ test "dates respects earlier occurrences and the last day" {
     let found = dates(rule, std.time.parse_date("2024-02-28")?, first, last)?
     assert found.len() == 1
     assert found[0] == first
+}
+
+test "BYSETPOS selects complete periods before trimming the window" {
+    let rule = "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1"
+    assert occurs(rule, "2026-01-30", "2026-02-27")?
+    assert !occurs(rule, "2026-01-30", "2026-02-26")?
+    assert !occurs("FREQ=MONTHLY;BYDAY=FR;BYSETPOS=1", "2026-01-09", "2026-01-09")?
+    assert occurs("FREQ=MONTHLY;BYDAY=FR;BYSETPOS=1", "2026-01-09", "2026-02-06")?
+}
+
+test "clock combinations are ordered before selecting positions" {
+    let rule = parse("FREQ=DAILY;BYHOUR=18,9;BYMINUTE=30,0;BYSETPOS=1,-1;COUNT=3")?
+    let found = wall_times(rule, 32400, 33000, 300000, 10)?
+    assert found.len() == 2
+    assert found[0] == 66600
+    assert found[1] == 118800
+}
+
+test "hourly interval crosses midnight and respects COUNT" {
+    let rule = parse("FREQ=HOURLY;INTERVAL=3;BYMINUTE=15,45;COUNT=4")?
+    let found = wall_times(rule, -3600, 0, 86400, 10)?
+    assert found.len() == 2
+    assert found[0] == 8100 && found[1] == 9900
+}
+
+test "year day week number and ordinal weekdays" {
+    assert occurs("FREQ=YEARLY;BYYEARDAY=60,-1", "2024-01-01", "2024-02-29")?
+    assert occurs("FREQ=YEARLY;BYWEEKNO=1;BYDAY=MO", "2024-01-01", "2024-12-30")?
+    assert occurs("FREQ=YEARLY;BYDAY=20MO", "2024-01-01", "2024-05-13")?
+}
+
+test "bounded clock expansion and malformed selectors" {
+    assert wall_times(parse("FREQ=HOURLY")?, 0, 3600, 864000, 2)?.len() == 2
+    for raw in ["FREQ=MONTHLY;BYSETPOS=1", "FREQ=YEARLY;BYWEEKNO=0", "FREQ=HOURLY;BYMINUTE=60",
+                "FREQ=YEARLY;BYYEARDAY=-367", "FREQ=DAILY;BYSECOND=-1", "FREQ=YEARLY;BYDAY=+1MO;BYWEEKNO=1"] {
+        let rejected = try {
+            let _ = parse(raw)?
+            false
+        } catch { Invalid { .. } => true }
+        assert rejected
+    }
+}
+
+test "compatibility mode accepts common feed syntax without changing strict parsing" {
+    let first = std.time.parse_date("2026-01-01")?
+    let last = std.time.parse_date("2026-01-31")?
+    let rule = parse_compat("FREQ=DAILY;COUNT=3;BYDAY=MO, TU;UNTIL=20260131;")?
+    let found = dates(rule, first, first, last)?
+    assert found.len() == 3
+    assert found[2] == std.time.parse_date("2026-01-12")?
+    assert occurs("FREQ=MONTHLY;BYDAY=MO,-1FR", "2026-01-01", "2026-01-30")?
+    assert parse("FREQ=DAILY;UNTIL=99991231T235959Z")?.until == .Some("99991231T235959Z")
 }

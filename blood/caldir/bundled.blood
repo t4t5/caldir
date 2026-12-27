@@ -1,0 +1,6 @@
+namespace caldir
+
+// build-cli.sh replaces this stub with the build host's TZif snapshot.
+fn bundled_zone(name: str) -> time.TimeZone fails { InvalidIcs } {
+    fail InvalidIcs { message: "Cannot load TZID $name" }
+}

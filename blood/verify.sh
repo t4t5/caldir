@@ -55,6 +55,9 @@ for bin in "$root/target/caldir-blood" "$root/target/caldir-blood-release"; do
 done
 
 python3 blood/evaluate.py
+if [[ -n ${CALDIR_ICAL_FIXTURES:-} || -n ${CALDIR_REC_FIXTURES:-} ]]; then
+    python3 -B blood/calendar_corpus.py --sync "${CALDIR_ICAL_FIXTURES:?}" "${CALDIR_REC_FIXTURES:?}"
+fi
 bash blood/campaign.sh
 bash blood/verify-cli.sh
 cmp blood/fixtures/local.ics "$scratch/calendars/local.ics"
