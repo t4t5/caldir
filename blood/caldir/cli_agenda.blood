@@ -1,0 +1,109 @@
+namespace caldir
+
+fn agenda_window(cmd: Command, current: i64, zone: time.TimeZone) -> Window fails { Usage } {
+    let first = current
+    let last = current
+    if cmd.mode == "events" {
+        if cmd.flags.get_view("--from") is .Some(v) { first = sync_date(v)? }
+        last = if cmd.flags.get_view("--to") is .Some(v) { sync_date(v)? } else { current + 2 }
+    }
+    if cmd.mode == "week" {
+        if weekday(current) == 6 { first = first + 1 }
+        last = first + 6 - weekday(first)
+    }
+    if cmd.mode is "invites" | "rsvp" { last = current + 30 }
+    Window { from: day_boundary(first, zone), to: day_boundary(last + 1, zone) - 1 }
+}
+
+fn collect_agenda(cmd: Command, cals: Vec<Connection>, window: Window, zone: time.TimeZone) -> Vec<Occurrence>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow, InvalidIcs, SyncError } {
+    let entries: Vec<Occurrence> = Vec.new()
+    let invites = cmd.mode is "invites" | "rsvp"
+    let filter = if !invites { InviteFilter.Everything } else if cmd.flags.contains("--all") { InviteFilter.All } else { InviteFilter.Pending }
+    for cal in cals {
+        if invites && cal.email is .None { continue }
+        expand_calendar(mut entries, cal, window, zone, filter)?
+    }
+    entries.sort_by_key { e => e.instant }
+    if !invites {
+        entries.sort_by_key { e => day_of(e.wall) * 2 + (if e.event.all_day { 0 } else { 1 }) }
+    }
+    entries
+}
+
+fn response_label(response: str) -> str {
+    match response { "needs_action" => "pending", "tentative" => "maybe", _ => response.clone() }
+}
+
+fn occurrence_line(entry: Occurrence, format: str) -> str {
+    let event = entry.event
+    let time = clock_label(entry.wall, event.all_day, format)
+    let summary = event.title ?? "(Untitled)"
+    let calendar = dim("[${event.calendar}]")
+    let suffix = if event.rsvp is .Some(s) {
+        let code = match s { "accepted" => "32", "declined" => "31", _ => "33" }
+        " (${color(response_label(s), code)})"
+    } else { "" }
+    "  $time $summary $calendar$suffix"
+}
+
+fn agenda_json(entries: Vec<Occurrence>, invites: bool) -> str {
+    let lines: Vec<str> = Vec.new()
+    for entry in entries {
+        let row = std.json.encode(entry.event)
+        if invites {
+            let key = ",\"recurrence\":"
+            let path = std.json.encode(entry.path)
+            let pair = std.text.split_once(row, key) catch { std.NotFound => { lines.push(row.clone()); continue } }
+            lines.push("${pair.before},\"path\":$path$key${pair.after}")
+        } else { lines.push(row.clone()) }
+    }
+    let content = std.text.join(lines, ",")
+    "[$content]"
+}
+
+@derive(Copy)
+struct DisplayRow { day: i64, index: u64 }
+
+fn cli_agenda(cfg: Settings, cmd: Command, cals: Vec<Connection>, zone: time.TimeZone) -> str
+    needs { std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, InvalidIcs, SyncError, Usage } {
+    let current = today(zone)
+    let window = agenda_window(cmd, current, zone)?
+    let entries = collect_agenda(cmd, cals, window, zone)?
+    let invites = cmd.mode == "invites"
+    if cmd.flags.contains("--json") { return agenda_json(entries, invites) }
+    if entries.len() == 0 { return dim(if invites { "No pending invites." } else { "No events found" }) }
+    let rows: Vec<DisplayRow> = Vec.new()
+    let start = day_of(local_wall(window.from, zone))
+    let end = day_of(local_wall(window.to - 1, zone))
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let first = day_of(e.wall)
+        if !invites && e.event.all_day && e.last_day > first {
+            let day = if start > first { start } else { first }
+            while day <= e.last_day && day <= end {
+                rows.push(DisplayRow { day, index: i })
+                day = day + 1
+            }
+        } else { rows.push(DisplayRow { day: first, index: i }) }
+    }
+    rows.sort_by_key { r => r.day }
+    let last: Option<i64> = .None
+    let lines: Vec<str> = Vec.new()
+    for row in rows {
+        if last != .Some(row.day) {
+            if last is .Some(_) { lines.push("") }
+            lines.push("\x1b[1m${day_label(row.day, current)}\x1b[0m")
+            last = .Some(row.day)
+        }
+        let entry = entries[row.index]
+        lines.push(occurrence_line(entry, cfg.format))
+        if invites && entry.event.organizer is .Some(person) && person.email != "" {
+            let label = dim("from:")
+            lines.push("       $label ${dim(person.email)}")
+        }
+    }
+    if invites { lines.push(""); lines.push("Respond with: caldir rsvp") }
+    std.text.join(lines, "\n")
+}

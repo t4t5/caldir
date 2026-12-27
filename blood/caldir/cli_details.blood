@@ -1,0 +1,125 @@
+namespace caldir
+
+struct Detail {
+    key: str,
+    label: str,
+    value: str = "",
+    params: Vec<NamedValue>
+}
+
+fn person_label(person: Participant) -> str {
+    if person.name is .Some(name) && name != "" { "$name (${person.address})" }
+    else { person.address.clone() }
+}
+
+fn extra_fields(doc: Document) -> Map<str, Vec<Detail>> fails { InvalidIcs, std.Malformed } {
+    let groups: Map<str, Vec<Detail>> = Map.new()
+    for entry in event_component(doc.wire)?.entries {
+        let group = ""
+        let detail = Detail { key: "", label: "", params: Vec.new() }
+        if entry is .Component(child) {
+            let .Some(minutes) = reminder(child)? else { continue }
+            group = "reminders"
+            detail.key = "$minutes"
+            detail.label = "${human_delay(minutes.to_u64())} before start"
+        } else if entry is .Property(prop) {
+            if prop.name == "ATTENDEE" {
+                let person = person_data(prop)?
+                group = "attendees"
+                detail.key = std.text.ascii_lower_str(person.address)
+                detail.label = person_label(person)
+                detail.value = if person.status is .Some(v) {
+                    response_label(std.text.replace(std.text.ascii_lower_str(v), "-", "_"))
+                } else { "(none)" }
+            } else if prop.name == "ATTACH" {
+                group = "attachments"
+                detail.key = prop.value.clone()
+                detail.label = prop.value.clone()
+                let skip = false
+                for param in parameters(prop.parameters)? {
+                    let v = param.values[0]
+                    if param.name == "FILENAME" && v != "" { detail.label = v.clone() }
+                    if (param.name == "VALUE" && v == "BINARY") || (param.name == "ENCODING" && v == "BASE64") { skip = true }
+                }
+                if skip { continue }
+            } else if prop.name.starts_with("X-") {
+                group = "x-properties"
+                detail.key = prop.name.clone()
+                detail.label = prop.name.clone()
+                detail.value = prop.value.clone()
+                for param in parameters(prop.parameters)? {
+                    detail.params.push(NamedValue { name: param.name.clone(), value: std.text.join(param.values, ",") })
+                }
+            }
+        }
+        if group == "" { continue }
+        let entries = groups.get_cloned(group) ?? Vec.new()
+        entries.push(move detail)
+        groups.insert(group, move entries)
+    }
+    groups
+}
+
+fn item_diff(label: str, before: str, after: str) -> str {
+    let old = color(before, "31")
+    let new_value = color(after, "32")
+    "${dim(label)}: $old → $new_value"
+}
+
+fn plus_minus(label: str, added: bool) -> str {
+    let code = if added { "32" } else { "31" }
+    let symbol = if added { "+" } else { "-" }
+    "${color(symbol, code)} ${color(label, code)}"
+}
+
+fn value_by_name(values: Vec<NamedValue>, name: str) -> Option<str> {
+    for v in values { if v.name == name { return .Some(v.value.clone()) } }
+    .None
+}
+
+fn param_diffs(a: Vec<NamedValue>, b: Vec<NamedValue>) -> Vec<str> {
+    let lines: Vec<str> = Vec.new()
+    for param in a {
+        if value_by_name(b, param.name) is .Some(next) && next != param.value {
+            lines.push(item_diff(param.name, param.value, next))
+        }
+    }
+    for added in [true, false] {
+        let source = if added { b } else { a }
+        let other = if added { a } else { b }
+        for p in source {
+            if value_by_name(other, p.name) is .None { lines.push("${plus_minus(p.name, added)}=${dim(p.value)}") }
+        }
+    }
+    lines
+}
+
+fn extra_lines(group: str, before: Map<str, Vec<Detail>>, after: Map<str, Vec<Detail>>) -> Vec<str> {
+    let a = before.get_cloned(group) ?? Vec.new()
+    let b = after.get_cloned(group) ?? Vec.new()
+    let lines: Vec<str> = Vec.new()
+    for old in a {
+        for current in b {
+            if old.key != current.key { continue }
+            if old.value == current.value { break }
+            let params = param_diffs(old.params, current.params)
+            lines.push(item_diff(current.label, old.value, current.value))
+            for p in params { lines.push("  $p") }
+            break
+        }
+    }
+    for added in [true, false] {
+        let source = if added { b } else { a }
+        let other = if added { a } else { b }
+        for detail in source {
+            let found = for d in other {
+                if detail.key == d.key { break true }
+            } else { false }
+            if !found {
+                let suffix = if group == "x-properties" { " ${dim(detail.value)}" } else { "" }
+                lines.push("${plus_minus(detail.label, added)}$suffix")
+            }
+        }
+    }
+    lines
+}

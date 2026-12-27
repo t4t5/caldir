@@ -34,20 +34,19 @@ fn describe(changes: Vec<Change>, local: Collection, remote: Collection) -> Vec<
     result
 }
 
-fn fetch(config: Connection, from: str, to: str, mut zones: Map<str, time.TimeZone>) -> Collection
+fn fetch(config: Connection, from: str, to: str, timeout: u64, mut zones: Map<str, time.TimeZone>) -> Collection
     needs { std.sys.Fs, std.sys.Process }
     fails { std.sys.IoError, std.json.Bad, ProviderError, SyncError, InvalidIcs, std.Malformed, std.Overflow } {
     let remote = Collection { docs: Vec.new(), ids: Map.new() }
-    for wire in list_remote(config, from, to, 120000000000)? {
+    for wire in list_remote(config, from, to, timeout)? {
         let bytes: [u8] = wire
         add_document(mut remote, document(bytes, "list_events", .None, .None, mut zones)?)?
     }
     remote
 }
 
-fn pull_one(dir: str, change: Change, local: Collection, remote: Collection, mut past: History)
+fn pull_one(opts: Options, change: Change, local: Collection, remote: Collection, mut past: History)
     needs { std.sys.Fs } fails { SyncError, std.sys.IoError } {
-    let path: Option<str> = .None
     if change.local is .Some(i) {
         let current = local.docs[i]
         unchanged(current)?
@@ -55,15 +54,15 @@ fn pull_one(dir: str, change: Change, local: Collection, remote: Collection, mut
             std.sys.Fs.remove(current.path)?
             return
         }
-        path = .Some(current.path.clone())
     }
     let .Some(j) = change.remote else { fail SyncError { message: "Missing pull event" } }
     let doc = remote.docs[j]
-    let _ = install(doc, dir, path)?
+    if change.local is .Some(i) { replace_event(doc, opts.dir, local.docs[i], opts.cli_compat)? }
+    else { let _ = install(doc, opts.dir, .None)? }
     save_base(mut past, doc)?
 }
 
-fn push_one(config: Connection, change: Change, local: Collection, remote: Collection,
+fn push_one(config: Connection, opts: Options, change: Change, local: Collection, remote: Collection,
             mut past: History, mut zones: Map<str, time.TimeZone>, mut occupied: Set<Identity>)
     needs { std.sys.Fs, std.sys.Process }
     fails { std.sys.IoError, std.json.Bad, ProviderError, SyncError, InvalidIcs, std.Malformed, std.Overflow } {
@@ -74,7 +73,7 @@ fn push_one(config: Connection, change: Change, local: Collection, remote: Colle
     let command = "${action}_event"
     let field = "\"event\":${std.json.encode(wire)}"
     save(marker, "{\"command\":\"$command\",$field}\n")?
-    let payload = request(config, command, field, 15000000000) catch {
+    let payload = request(config, command, field, opts.timeout ?? 15000000000) catch {
         ProviderError { message, rejected } => {
             if rejected { std.sys.Fs.remove(marker)? }
             fail ProviderError { message, rejected }
@@ -97,8 +96,7 @@ fn push_one(config: Connection, change: Change, local: Collection, remote: Colle
             fail SyncError { message: "Provider returned a conflicting identity ${doc.key}" }
         }
         occupied.insert(id.clone())
-        unchanged(before)?
-        let _ = install(doc, config.info.path, .Some(before.path.clone()))?
+        replace_event(doc, config.info.path, before, opts.cli_compat)?
         save_base(mut past, doc)?
     }
     std.sys.Fs.remove(marker)?
@@ -112,7 +110,23 @@ fn push_error(past: History, message: str) -> SyncError needs { std.sys.Fs } fai
     SyncError { message: message.clone() }
 }
 
+struct Plan {
+    report: Report,
+    local: Collection,
+    remote: Collection,
+    diff: Diff,
+    past: History
+}
+
 fn sync_calendar(opts: Options, config: Connection, window: Window, mut zones: Map<str, time.TimeZone>) -> Report
+    needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, std.json.Bad, ProviderError, SyncError, InvalidIcs, std.Malformed, std.Overflow } {
+    let plan = sync_plan(opts, config, window, mut zones)?
+    if opts.mode == "status" || opts.dry_run { return plan.report.clone() }
+    apply_plan(opts, config, plan, mut zones)?
+}
+
+fn sync_plan(opts: Options, config: Connection, window: Window, mut zones: Map<str, time.TimeZone>) -> Plan
     needs { std.sys.Fs, std.sys.Process }
     fails { std.sys.IoError, std.json.Bad, ProviderError, SyncError, InvalidIcs, std.Malformed, std.Overflow } {
     let writing = opts.mode != "status" && !opts.dry_run
@@ -122,7 +136,11 @@ fn sync_calendar(opts: Options, config: Connection, window: Window, mut zones: M
     let local = local_events(opts.dir, .Some(window.clone()), mut zones)?
     let from = instant_text(window.from)
     let to = instant_text(window.to)
-    let remote = fetch(config, from, to, mut zones)?
+    if opts.cli_compat {
+        from = std.text.replace(from, "Z", "+00:00")
+        to = std.text.replace(to, "Z", "+00:00")
+    }
+    let remote = fetch(config, from, to, opts.timeout ?? 120000000000, mut zones)?
     let snapshot = Snapshot {
         local: local.docs.map { doc => doc.item.event.clone() },
         remote: remote.docs.map { doc => doc.item.event.clone() },
@@ -136,8 +154,18 @@ fn sync_calendar(opts: Options, config: Connection, window: Window, mut zones: M
         outgoing: describe(diff.outgoing, local, remote)?,
         pending_push: pending
     }
-    if !writing { return report }
-    if opts.mode == "push" && !opts.force { guard_push(diff)? }
+    Plan { report, local, remote, diff, past }
+}
+
+fn apply_plan(opts: Options, config: Connection, plan: Plan, mut zones: Map<str, time.TimeZone>) -> Report
+    needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, SyncError, std.Malformed } {
+    let diff = plan.diff
+    let report = plan.report.clone()
+    let local = plan.local
+    let remote = plan.remote
+    let past = plan.past.clone()
+    if (opts.mode is "push" | "sync") && !opts.force { guard_push(diff)? }
     // Refuse to apply a plan if editors changed the directory during the fetch.
     if connection(opts.dir)? != config { fail SyncError { message: "Calendar configuration changed during fetch" } }
     check_state(opts.dir)?
@@ -147,22 +175,38 @@ fn sync_calendar(opts: Options, config: Connection, window: Window, mut zones: M
     }
     if count != local.docs.len() { fail SyncError { message: "Calendar changed during fetch" } }
     for doc in local.docs { unchanged(doc)? }
+    if opts.mode == "discard" {
+        for change in diff.outgoing {
+            let path: Option<str> = .None
+            if change.local is .Some(i) {
+                unchanged(local.docs[i])?
+                path = .Some(local.docs[i].path.clone())
+            }
+            if change.remote is .Some(j) {
+                if change.local is .Some(i) { replace_event(remote.docs[j], opts.dir, local.docs[i], opts.cli_compat)? }
+                else { let _ = install(remote.docs[j], opts.dir, .None)? }
+            } else if path is .Some(file) { std.sys.Fs.remove(file)? }
+            report.applied = report.applied + 1
+        }
+        return report
+    }
     std.sys.Fs.make_dir_all("${past.dir}/bases")?
     backfill(mut past, local, remote)?
     let errors: Vec<str> = Vec.new()
     let _ = try {
-        if opts.mode == "pull" {
+        if opts.mode is "pull" | "sync" {
             for change in diff.incoming {
-                pull_one(opts.dir, change, local, remote, mut past)?
+                pull_one(opts, change, local, remote, mut past)?
                 report.applied = report.applied + 1
             }
-        } else {
+        }
+        if opts.mode is "push" | "sync" {
             let occupied: Set<Identity> = Set.new()
             for id in local.ids.keys_view() { occupied.insert(id.clone()) }
             for id in remote.ids.keys_view() { occupied.insert(id.clone()) }
             for change in diff.outgoing {
                 let success = try {
-                    push_one(config, change, local, remote, mut past, mut zones, mut occupied)?
+                    push_one(config, opts, change, local, remote, mut past, mut zones, mut occupied)?
                     true
                 } catch {
                     ProviderError { message, rejected: true } => {

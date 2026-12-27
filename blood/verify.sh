@@ -56,6 +56,7 @@ done
 
 python3 blood/evaluate.py
 bash blood/campaign.sh
+bash blood/verify-cli.sh
 cmp blood/fixtures/local.ics "$scratch/calendars/local.ics"
 test -z "$(find "$scratch/home" "$scratch/config" -mindepth 1 -print -quit)"
 echo "Blood tests, Rust parity and offline provider sync passed"

@@ -1,0 +1,68 @@
+namespace caldir
+
+fn dim(s: str) -> str { "\x1b[2m$s\x1b[0m" }
+fn color(s: str, n: str) -> str { "\x1b[${n}m$s\x1b[39m" }
+
+fn today(zone: time.TimeZone) -> i64 needs { std.sys.Clock } {
+    let now = timestamp(std.sys.Clock.wall()).seconds
+    (now + zone.offset_at(now).offset_secs.to_i64()) / 86400
+}
+
+fn day_text(day: i64) -> str { std.time.format_date(std.time.civil_from_days(day)) }
+
+fn weekday(day: i64) -> i64 { ((day + 3) % 7 + 7) % 7 }
+
+fn day_label(day: i64, current: i64) -> str {
+    if day == current { return "Today" }
+    if day == current + 1 { return "Tomorrow" }
+    let days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let d = day_text(day)
+    let year = if d[0..4] == day_text(current)[0..4] { "" } else { " ${d[0..4]}" }
+    let m = std.num.parse_u64(d[5..7]) ?? 1
+    let n = std.num.parse_u64(d[8..10]) ?? 0
+    "${days[weekday(day).to_u64()]} ${months[m - 1]} $n$year"
+}
+
+fn clock_label(wall: i64, all_day: bool, fmt: str) -> str {
+    if all_day { return "all-day" }
+    let t = instant_text(wall)
+    if fmt == "24h" { return "  ${t[11..16]}" }
+    let h = std.num.parse_u64(t[11..13]) ?? 0
+    let part = if h < 12 { "am" } else { "pm" }
+    let hour = (h + 11) % 12 + 1
+    let pad = if hour < 10 { " " } else { "" }
+    "$pad$hour:${t[14..16]}$part"
+}
+
+fn local_wall(instant: i64, zone: time.TimeZone) -> i64 {
+    instant + zone.offset_at(instant).offset_secs.to_i64()
+}
+
+fn day_of(wall: i64) -> i64 { (wall - ((wall % 86400 + 86400) % 86400)) / 86400 }
+
+fn compact_time(seconds: i64) -> str {
+    std.text.replace(std.text.replace(instant_text(seconds), "-", ""), ":", "")
+}
+
+fn current_zone_name() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, SyncError } {
+    if std.sys.Env.var("TZ") is .Some(name) && name != "" { return name.clone() }
+    let link = std.sys.Fs.read_link("/etc/localtime") ?? ""
+    let parts = std.text.split(link, "zoneinfo/")
+    if parts.len() == 2 { return parts[1].clone() }
+    if std.sys.Fs.exists("/etc/localtime")? {
+        fail SyncError { message: "Cannot identify the local time zone. Set TZ to an IANA zone name." }
+    }
+    "UTC"
+}
+
+fn ask(mut input: std.io.StdinLineReader, prompt: str) -> str needs { std.sys.Stdio }
+    fails { std.sys.IoError, SyncError, std.Malformed } {
+    std.sys.Stdio.write_err_bytes("$prompt: ")?
+    let line = input.next_line() catch {
+        std.io.TooLong { .. } => fail SyncError { message: "Input line too long" },
+        _ => ?
+    }
+    let .Some(text) = line else { fail SyncError { message: "End of input" } }
+    std.text.trim(text).clone()
+}

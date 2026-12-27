@@ -1,6 +1,24 @@
 # Should Caldir move to Blood?
 
-**Keep the Rust production release and continue evaluating the Blood CLI with the existing provider protocol.** Blood now handles local files, sync history and bidirectional changes in disposable calendars. It can alternate with the Rust CLI on the same fixture. On this machine Blood was quicker for steady-state operations and Rust was quicker for the initial pull. The differences are small compared with the remaining uncertainty about calendar semantics, recovery and platform support.
+**Keep the Rust production release while evaluating the Blood CLI on disposable calendars.** Blood implements all 17 command paths and can alternate with Rust on the same fixture. The biggest remaining risks are recurrence and timezone coverage, recovery after interrupted writes, authentication with real providers and support for other platforms.
+
+## Linux CLI compatibility
+
+[`bash blood/demo.sh --cli`](demo.sh) runs the Blood executable with standard Caldir configuration and an isolated Rust provider. The CLI and core logic run in Blood. The build embeds the Rust project's version, help and shell completions. The existing providers still handle service APIs and credential storage in their own processes.
+
+| Commands | Evidence from [CLI tests](cli_tests.py) |
+| --- | --- |
+| `config`, `calendars`, `doctor` | Compare configuration, calendar discovery, JSON and duplicate detection with Rust. |
+| `new`, `events`, `today`, `week` | Check filenames, reminders, descriptions and Stockholm time, compare agenda output and read generated ICS with Rust. |
+| `invites`, `rsvp` | Compare invitation views and check the attendee response, sequence and modification time on disk. |
+| `status`, `pull`, `push`, `sync`, `discard` | Exercise both directions, change details, bulk guards, per-calendar failures, timeouts, combined confirmation and changed sync history. |
+| `connect` | Simulate setup, account and calendar selection, local and hosted callbacks, and rejection of mismatched OAuth state. |
+| `update` | Simulate an up-to-date install, a failed checksum and successful replacement of a temporary executable. |
+| `completions` | Compare five shells byte for byte along with help for every command and the version. |
+
+[`verify-cli.sh`](verify-cli.sh) runs the two existing Rust CLI integration tests against the Blood binary by changing the executable selection in a temporary source copy. The comparison tests use the ordinary Rust binary except for agenda and invitation commands. On hal-1, both `/etc/localtime` and `/etc/timezone` are absent. In the temporary Rust copy the five commands that query the host zone use UTC, matching the fixture environment. The repository's Rust sources are unchanged.
+
+The tests compare exact output for selected requests and inspect side effects for writes. The date parser accepts a subset of Rust's natural-language inputs. Unicode filename transliteration, argument diagnostics and interactive prompts can differ. Blood prints a sign-in URL for the user to open. Its `status` leaves legacy sync bases untouched. Upstream `update` would install a Rust release over the experimental CLI. The test never downloads a release.
 
 ## Writable sync
 
@@ -8,20 +26,20 @@
 
 The suite also covers assigned UIDs, repeated X-properties, privacy inheritance, legacy IDs, cancelled overrides, read-only calendars, dry runs, bulk guards, busy locks and concurrent edits. A provider rejection allows later changes to proceed. A lost or malformed response leaves a pending record and blocks further writes until reconciliation. These tests use local processes and disposable provider storage. The Rust provider binaries for real services have not been exercised with Blood.
 
-### Release CLI timings
+### Linux release CLI timings
 
-`bash blood/bench.sh --sync` measured fresh CLI processes on hal-1 against the same release Rust fixture provider. Each trial populated a new temporary directory on the worktree filesystem, pulled it, checked idle status, pushed one edit, pulled one edit and verified convergence. The harness alternated engine order, discarded one warm-up per engine and took the median of seven trials. Times are milliseconds, including subprocess and filesystem work.
+`bash blood/bench.sh --cli` measured fresh CLI processes on hal-1 against the same release Rust fixture provider. Both ran with the same CLI arguments, standard configuration and human-readable output. Each trial populated a new temporary directory on the worktree filesystem, pulled it, checked idle status, pushed one edit, pulled one edit and verified convergence. The harness alternated engine order, discarded one warm-up per engine and took the median of seven trials. Times are milliseconds, including subprocess and filesystem work.
 
 | Events | CLI | Initial pull | Idle status | Push one | Pull one |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 100 | Rust | 6.48 | 6.70 | 7.95 | 6.52 |
-| 100 | Blood | 7.26 | 3.79 | 7.26 | 4.84 |
-| 1,000 | Rust | 42.05 | 42.15 | 47.36 | 38.94 |
-| 1,000 | Blood | 56.14 | 27.76 | 40.90 | 28.71 |
+| 100 | Rust | 6.35 | 6.61 | 7.97 | 6.62 |
+| 100 | Blood | 7.25 | 3.81 | 6.66 | 4.16 |
+| 1,000 | Rust | 41.57 | 41.63 | 48.11 | 38.58 |
+| 1,000 | Blood | 54.00 | 27.23 | 38.92 | 27.69 |
 
-The first Blood implementation took 872.69 ms to pull 1,000 events. Its default write flushed each base file and its parent directory. Matching Rust’s atomic replacement of individual bases dropped that to 56.14 ms. Each base is staged with owner-only permissions. The pending push record still uses a durable write. A whole batch has no power-loss atomicity guarantee.
+For 1,000 events, Blood took 35% less time on idle status, 19% less to push one change and 28% less to pull one change. Its initial pull took 30% longer. The release executables were 2,238,856 bytes for Blood and 10,069,368 bytes for Rust, excluding the shared provider. These trials use simple timed events and local storage. Release profiles, timezone support and parser coverage differ. Live service latency could easily exceed the differences here.
 
-These trials use simple timed events, local storage and no network. Rust handles global configuration and human-readable output. Blood takes an explicit directory, prints JSON and checks for concurrent file edits. The results measure those implementations as shipped in this experiment. They do not establish a language-wide speed advantage.
+Earlier measurements with the explicit-path harness (`bench.sh --sync`) exposed a write bottleneck. The first Blood implementation took 872.69 ms to pull 1,000 events. Its default write flushed each base file and its parent directory. Matching Rust’s atomic replacement of individual bases dropped that to 56.14 ms. Each base is staged with owner-only permissions. The pending push record still uses a durable write. A whole batch has no power-loss atomicity guarantee.
 
 ## What ran
 
@@ -30,14 +48,15 @@ The [commands](README.md) use fixtures on hal-1, an AMD Ryzen 9 9955HX Linux hos
 | Check | Outcome |
 | --- | --- |
 | Rust workspace | `just check` and `just test` passed with 1,027 tests passing. Local loopback was needed for workspace tests. |
-| Blood workspace | Zero lint findings, 22 VM tests, 19 native tests and 512 seeds for each of three Tape properties |
+| Blood workspace | Zero lint findings, 23 VM tests, 20 native tests and 512 seeds for each of three Tape properties |
+| Linux CLI | Two Rust CLI integration tests and 15 Python cases with isolated configuration and local provider processes |
 | Disk and provider sync | 17 integration cases per Blood build including Rust interoperation |
 | Normalized diff | Rust’s CalendarDiff suite ran against both Blood builds. The adapter supplies normalized identities, equivalence and window membership. |
 | Recurrence matrix | 160 cases from two windows, eight master states and ten override states, plus 128 seeded samples |
 | Raw inputs | 79 distinct snapshots and 3,660 daily windows over ten recurrence patterns in leap year 2024 matched Rust |
 | Histories | 256 seeds × 36 rounds produced identical ordered plans and simulated states. Every history reached an empty diff. |
 | Rejection | Eight malformed documents and 14 invalid snapshot batches failed without partial output. Provider exit, missing executable, malformed JSON, error envelope, missing data, invalid ICS and timeout were exercised. |
-| Packaging | Both library archives passed isolated checks, VM and native tests and a separate consumer build. Both Linux binaries matched the native fixture and snapshot output and passed import and push checks using an echo provider. |
+| Packaging | Both library archives passed isolated checks, VM and native tests and a separate consumer build. Both Linux archives passed harness checks and a CLI smoke test that creates, lists and syncs an event through an echo provider. |
 
 ## Findings from raw data
 
@@ -87,4 +106,4 @@ With fresh local build directories, cached dependencies and the installed standa
 
 The x86-64 musl archive ran natively. The ARM64 musl archive ran under QEMU. Both are statically linked and still require system zoneinfo for named zones. ARM64 macOS cross-linked to a Mach-O executable but has no runtime result. Intel macOS stopped at the missing Apple codesign tool. Windows linking with LLD lacked the Windows SDK and MSVC import libraries. The compiler, replay format, cross-linker flags and first-party dependencies are version-sensitive. Rerun all checks and test on native hosts before changing the pin.
 
-The Blood CLI requires explicit calendar paths and preconfigured provider settings. Account setup, credential management, production provider tests, automatic recovery of uncertain pushes and coordination with simultaneous Rust writers remain outside the experiment. The raw projection supports years 1700–2200 and a bounded recurrence subset. Unsupported frequencies, BYSETPOS, PERIOD-valued RDATEs, Windows zone aliases and custom timezone definitions without system IANA data remain gaps. Rust has broader normalization, fallback behavior and a bundled timezone database. The content library preserves unknown syntax without attempting full schema validation. The release decision applies to the offline evaluation only.
+Real accounts, provider credential stores, live updates, automatic recovery of uncertain pushes and coordination with simultaneous Rust writers remain unverified. The raw projection supports years 1700–2200 and a bounded recurrence subset. Unsupported frequencies, BYSETPOS, PERIOD-valued RDATEs, Windows zone aliases and custom timezone definitions without system IANA data remain gaps. Rust has broader normalization, fallback behavior and a bundled timezone database. The content library preserves unknown syntax without attempting full schema validation. The release decision applies to the offline evaluation only.

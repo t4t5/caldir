@@ -3,6 +3,8 @@ namespace caldir
 struct Options {
     mode: str,
     dir: str,
+    timeout: Option<u64> = .None,
+    cli_compat: bool = false,
     dry_run: bool = false,
     force: bool = false,
     zone: Option<str> = .None,

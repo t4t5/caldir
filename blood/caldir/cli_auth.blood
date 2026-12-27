@@ -1,0 +1,113 @@
+namespace caldir
+
+fn member(v: std.json.Value, key: str) -> std.json.Value {
+    v.get(key) ?? std.json.Value.Null
+}
+
+fn required_text(v: std.json.Value, key: str) -> str fails { SyncError } {
+    let .Some(text) = member(v, key).as_str() else { fail SyncError { message: "Missing $key in provider reply" } }
+    text.clone()
+}
+
+fn callback(listener: std.os.Fd, reply: std.json.Value, hosted: bool, redirect: str) -> str
+    needs { std.sys.Net, std.sys.Stdio } fails { SyncError, std.sys.IoError, std.Malformed } {
+    let url = required_text(reply, if hosted { "url" } else { "authorization_url" })?
+    std.sys.Stdio.write_out("Open this URL in your browser to authenticate:\n\n$url\n\n")?
+    let client = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move client)
+    let buf = std.bytes.Bytes.new()
+    let request = ""
+    while buf.len() < 65536 {
+        if std.sys.Net.recv_upto(client, mut buf, 4096)? == 0 { break }
+        request = std.text.from_utf8_slice(buf.view_of())?
+        if request.contains("\r\n\r\n") { break }
+    }
+    let fields = std.text.split(request, " ")
+    if fields.len() < 3 || fields[0] != "GET" || !fields[1].starts_with("/callback?") {
+        fail SyncError { message: "Invalid OAuth callback" }
+    }
+    let params: Map<str, str> = Map.new()
+    let target = fields[1]
+    for pair in std.text.split(target[10..target.len()].clone(), "&") {
+        let item = std.text.split_once(pair, "=") catch { std.NotFound => fail SyncError { message: "Invalid callback parameter" } }
+        let key = item.before.clone()
+        if params.contains(key) { fail SyncError { message: "Duplicate callback parameter" } }
+        let decoded = ""
+        std.enc.push_percent_decode_form(mut decoded, item.after)?
+        params.insert(key, decoded)
+    }
+    let keys: Vec<str> = if hosted { ["access_token", "refresh_token", "expires_in"].to_vec() } else { ["code", "state", "redirect_uri"].to_vec() }
+    if !hosted {
+        let state = required_text(reply, "state")?
+        if state == "" || params.get_cloned("state") != .Some(state) { fail SyncError { message: "OAuth state mismatch - possible CSRF attack" } }
+        params.insert("redirect_uri", redirect.clone())
+    }
+    let values: Vec<str> = Vec.new()
+    for name in keys {
+        let .Some(value) = params.get_view(name) else { fail SyncError { message: "No $name in callback" } }
+        values.push("${std.json.encode(name)}:${std.json.encode(value)}")
+    }
+    std.sys.Net.send(client, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nReturn to the terminal to finish connecting.\n")?
+    let data = std.text.join(values, ",")
+    "{$data}"
+}
+
+fn collect_fields(reply: std.json.Value, mut input: std.io.StdinLineReader) -> str
+    needs { std.sys.Stdio, std.sys.Tty } fails { SyncError, std.sys.IoError, std.Malformed } {
+    if member(reply, "instructions").as_str() is .Some(s) { std.sys.Stdio.write_out("$s\n\n")? }
+    let .List { items } = member(reply, "fields") else { fail SyncError { message: "Missing provider fields" } }
+    let data: Vec<str> = Vec.new()
+    for i in 0..items.len() {
+        let field = items[i]
+        let key = required_text(field, "id")?
+        let label = required_text(field, "label")?
+        if member(field, "help").as_str() is .Some(s) { std.sys.Stdio.write_out("$s\n")? }
+        let kind = required_text(field, "field_type")?
+        let answer = if kind == "password" {
+            let bytes = std.sys.Tty.prompt_no_echo("$label: ", 65536)?
+            std.text.from_utf8_slice(bytes.view_of())?
+        } else if kind is "text" | "url" { ask(mut input, label)? }
+        else { fail SyncError { message: "Unknown provider field type" } }
+        data.push("${std.json.encode(key)}:${std.json.encode(answer)}")
+    }
+    let values = std.text.join(data, ",")
+    "{$values}"
+}
+
+fn provider_calendars(cmd: Command, provider: str, mut input: std.io.StdinLineReader) -> std.json.Value
+    needs { std.sys.Net, std.sys.Stdio, std.sys.Process, std.sys.Tty }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, SyncError, ProviderError } {
+    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0)
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: false })?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let redirect = "http://localhost:$port/callback"
+    let hosted = cmd.flags.get_cloned("--hosted") ?? "true"
+    let cal = Connection { info: CalendarInfo { path: "", provider: .Some(provider.clone()) }, params: Vec.new() }
+    let options = "{\"hosted\":$hosted,\"redirect_uri\":\"$redirect\"}"
+    let data = "{}"
+    std.sys.Stdio.write_out("Connecting to $provider...\n\n")?
+    for _ in 0..32 {
+        let fields = "\"options\":$options,\"data\":$data"
+        let reply = request(cal, "connect", fields, cmd.timeout ?? 360000000000)?
+        let status = required_text(reply, "status")?
+        if status == "done" {
+            let account = member(reply, "account_identifier").as_str()
+            if account is .Some(id) { std.sys.Stdio.write_out("Authenticated as: $id\n\n")? }
+            let cals = member(reply, "calendars")
+            if !cals.is_null() { return cals }
+            let .Some(id) = account else { fail SyncError { message: "Provider finished connecting without an account identifier or calendars" } }
+            std.sys.Stdio.write_out("Fetching calendars...\n")?
+            return request(cal, "list_calendars", "\"account_identifier\":${std.json.encode(id)}", cmd.timeout ?? 15000000000)?
+        }
+        if status != "needs_input" { fail SyncError { message: "Unknown connection state" } }
+        let step = required_text(reply, "step")?
+        data = match step {
+            "needs_setup" | "credentials" => collect_fields(reply, mut input)?,
+            "hosted_o_auth" | "hosted_oauth" => callback(listener, reply, true, redirect)?,
+            "o_auth_redirect" | "oauth_redirect" => callback(listener, reply, false, redirect)?,
+            _ => fail SyncError { message: "Unknown provider step $step" }
+        }
+    }
+    fail SyncError { message: "Too many provider steps" }
+}

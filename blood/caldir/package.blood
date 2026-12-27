@@ -8,5 +8,6 @@ Package {
         Dep { name: "time", source: .Blood, caps: [.Fs] },
         Dep { name: "toml", source: .Blood, caps: [] }
     ]
-    caps: [.Stdio, .Env, .Fs, .Process, .Clock]
+    ffi: .Some { value: Ffi { symbols: [] } }
+    caps: [.Stdio, .Env, .Fs, .Process, .Clock, .Random, .Net, .Tty]
 }

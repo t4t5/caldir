@@ -1,0 +1,106 @@
+namespace caldir
+
+fn warnings(dir: str, zone: time.TimeZone) -> Vec<str> needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, InvalidIcs, SyncError } {
+    let by_id: Map<Identity, Vec<str>> = Map.new()
+    let zones: Map<str, time.TimeZone> = Map.new()
+    zones.insert("", zone.clone())
+    for file in files(dir)? {
+        if !file.name.ends_with(".ics") { continue }
+        let doc = read_document("$dir/${file.name}", .None, mut zones)?
+        let id = doc.item.event.id
+        let paths = by_id.get_cloned(id) ?? Vec.new()
+        paths.push(file.name.clone())
+        by_id.insert(id.clone(), move paths)
+    }
+    let sets = by_id.values().filter { paths => paths.len() > 1 }
+    let groups: Vec<str> = Vec.new()
+    let icon = color("⚠", "33")
+    for paths in sets {
+        let names = paths.clone()
+        names.sort()
+        let names_text = std.text.join(names.map { n => dim(n) }, "\n       ")
+        groups.push("   $icon same event saved as multiple files; delete all but one:\n       $names_text")
+    }
+    groups.sort()
+    groups
+}
+
+fn doctor(cals: Vec<Connection>, zone: time.TimeZone) -> str needs { std.sys.Fs } {
+    let reports: Vec<str> = Vec.new()
+    for cal in cals {
+        let lines = try {
+            std.text.join(warnings(cal.info.path, zone)?, "\n")
+        } catch {
+            InvalidIcs { message } => color(message, "31"),
+            SyncError { message } => color(message, "31"),
+            std.sys.IoError { kind, path } => color("$kind ($path)", "31"),
+            std.Malformed => color("Malformed input", "31"),
+            std.Overflow => color("Value out of range", "31")
+        }
+        if lines != "" { reports.push("📅 ${slug(cal.info.path)}\n$lines\n") }
+    }
+    if reports.len() == 0 {
+        let check = color("✓", "32")
+        return "$check No problems found."
+    }
+    std.text.join(reports, "\n")
+}
+
+fn dispatch(cmd: Command, completion: str, version: str)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Tty, std.os.Libc }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, InvalidIcs, SyncError, Usage, std.json.Bad, ProviderError } {
+    if cmd.mode == "completions" {
+        if completion == "" { fail Usage { message: "Expected bash, elvish, fish, powershell or zsh" } }
+        std.sys.Stdio.write_out(completion)?
+        return
+    }
+    if cmd.mode == "update" { std.sys.Stdio.write_out("${cli_update(version)?}\n")?; return }
+    let cfg = settings()?
+    let json = cmd.flags.contains("--json")
+    if cmd.mode == "config" { std.sys.Stdio.write_out("${config_view(cfg, json)}\n")?; return }
+    let cals = select_calendars(cfg, cmd)?
+    if cmd.mode == "calendars" { std.sys.Stdio.write_out("${calendar_view(cals, json)}\n")?; return }
+    let zone = local_zone(.None)?
+    if cmd.mode == "connect" { cli_connect(cfg, cmd, cals, zone)?; return }
+    if sync_mode(cmd.mode) { cli_sync(cfg, cmd, cals, zone)?; return }
+    let out = match cmd.mode {
+        "events" | "today" | "week" | "invites" => cli_agenda(cfg, cmd, cals, zone)?,
+        "new" => cli_new(cfg, cmd, cals, zone)?,
+        "rsvp" => cli_rsvp(cfg, cmd, cals, zone)?,
+        "doctor" => doctor(cals, zone),
+        _ => fail Usage { message: "Unknown command" }
+    }
+    std.sys.Stdio.write_out("$out\n")?
+}
+
+pub fn cli_run(args: Vec<str>, completion: str, version: str)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Tty, std.os.Libc } {
+    let cmd = command_line(args) catch {
+        Usage { message } => {
+            std.sys.Stdio.eprintln("error: $message\n\nFor more information, try '--help'.")
+            std.sys.Process.exit(2)
+            return
+        },
+        SyncError { message } => {
+            std.sys.Stdio.eprintln("Error: $message")
+            std.sys.Process.exit(1)
+            return
+        }
+    }
+    let message = try {
+        dispatch(cmd, completion, version)?
+        return
+    } catch {
+        Usage { message } => message,
+        SyncError { message } => message,
+        InvalidIcs { message } => message,
+        ProviderError { message, .. } => message,
+        std.json.Bad { .. } => "Invalid JSON payload",
+        std.sys.IoError { kind, path } => "$kind ($path)",
+        std.Malformed => "Malformed input",
+        std.Overflow => "Value out of range"
+    }
+    std.sys.Stdio.eprintln("Error: $message")
+    std.sys.Process.exit(1)
+}

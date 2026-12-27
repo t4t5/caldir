@@ -1,0 +1,118 @@
+namespace caldir
+
+fn response_code(text: str) -> str fails { SyncError } {
+    let answer = std.text.ascii_lower_str(text)
+    match answer {
+        "a" | "accept" | "accepted" | "yes" | "y" => "ACCEPTED",
+        "d" | "decline" | "declined" | "no" | "n" => "DECLINED",
+        "m" | "maybe" | "tentative" => "TENTATIVE",
+        _ => fail SyncError { message: "Unknown response '$answer'. Use one of: accept, decline, maybe." }
+    }
+}
+
+fn change_partstat(suffix: str, code: str) -> str {
+    let result = ""
+    let quoted = false
+    let start: u64 = 0
+    for i in 0..=suffix.len() {
+        if i < suffix.len() && suffix.byte(i) == 34 { quoted = !quoted }
+        if !quoted && (i == suffix.len() || suffix.byte(i) == 59) {
+            let part = suffix[start..i].clone()
+            if !std.text.ascii_upper_str(part).starts_with(";PARTSTAT=") { result = "$result$part" }
+            start = i
+        }
+    }
+    "$result;PARTSTAT=$code"
+}
+
+fn respond(path: str, cal: Connection, code: str, zone: time.TimeZone) -> str
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, SyncError, InvalidIcs, std.Malformed, std.Overflow } {
+    if cal.info.read_only { fail SyncError { message: "Read-only calendar" } }
+    let .Some(email) = cal.email else { fail SyncError { message: "No account email configured for this calendar" } }
+    let dir = cal.info.path
+    std.sys.Fs.with_lock("$dir/.caldir/blood.lock", .ExclusiveNonBlocking, { =>
+        check_state(dir)?
+        if connection(dir)? != cal { fail SyncError { message: "Calendar configuration changed" } }
+        let zones: Map<str, time.TimeZone> = Map.new()
+        zones.insert("", zone.clone())
+        let doc = read_document(path, .None, mut zones)?
+        let data: [u8] = doc.wire
+        let root = calendar(data)?
+        let event = event_component(doc.wire)?
+        let found = false
+        let next = event.entries.filter { entry =>
+            if entry is .Property(prop) { prop.name != "LAST-MODIFIED" } else { true }
+        }
+        for i in 0..next.len() {
+            if next[i] is .Property(prop) && prop.name == "ATTENDEE" &&
+                std.text.eq_ignore_ascii_case(person_data(prop)?.address, email) {
+                let updated = prop.clone()
+                updated.parameters = change_partstat(prop.parameters, code)
+                next[i] = .Property(updated)
+                found = true
+                break
+            }
+        }
+        if !found { fail SyncError { message: "This event is not an invite for $email" } }
+        let now = compact_time(timestamp(std.sys.Clock.wall()).seconds)
+        next.push(.Property(icalendar.Property { name: "LAST-MODIFIED", parameters: "", value: now }))
+        for i in 0..root.entries.len() {
+            if root.entries[i] is .Component(child) && child.name == "VEVENT" {
+                root.entries[i] = .Component(icalendar.Component { name: "VEVENT", entries: next.clone() })
+            }
+        }
+        let wire = icalendar.serialize([root].to_vec())
+        let bytes: [u8] = wire
+        let reply = document(bytes, path, .None, .None, mut zones)?
+        replace_event(reply, dir, doc, true)?
+        let title = if doc.item.summary == "" { "(Untitled)" } else { doc.item.summary.clone() }
+        let check = color("✓", "32")
+        "$check $title → ${response_label(std.text.ascii_lower_str(code))}"
+    })?
+}
+
+fn cli_rsvp(cfg: Settings, cmd: Command, cals: Vec<Connection>, zone: time.TimeZone) -> str
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+    fails { std.sys.IoError, SyncError, InvalidIcs, std.Malformed, std.Overflow, Usage } {
+    let hint = dim("Remember to run: caldir push")
+    if cmd.args.len() > 0 {
+        let path = cmd.args[0]
+        if cmd.args.len() == 1 { fail SyncError { message: "Missing response. Usage: caldir rsvp $path accept|decline|maybe" } }
+        if !std.sys.Fs.exists(path)? { fail SyncError { message: "File not found: $path" } }
+        let code = response_code(cmd.args[1])?
+        check_kind(path, .File)?
+        let full = std.sys.Fs.resolve(path)?
+        for cal in cals {
+            let file = "${cal.info.path}/${slug(path)}"
+            if full == std.sys.Fs.resolve(file)? && path.ends_with(".ics") {
+                let result = respond(file, cal, code, zone)?
+                return "$result\n\n$hint"
+            }
+        }
+        fail SyncError { message: "Path outside configured calendars: $path" }
+    }
+    let window = agenda_window(cmd, today(zone), zone)?
+    let items = collect_agenda(cmd, cals, window, zone)?
+    let seen: Set<str> = Set.new()
+    let input = std.io.StdinLineReader.new(std.io.Options {})
+    let count: u64 = 0
+    for item in items {
+        if seen.contains(item.path) { continue }
+        seen.insert(item.path.clone())
+        std.sys.Stdio.write_out("${day_label(day_of(item.wall), today(zone))}\n${occurrence_line(item, cfg.format)}\n")?
+        let answer = ask(mut input, "  [a]ccept  [d]ecline  [m]aybe  [s]kip")?
+        if answer is "" | "s" | "skip" { continue }
+        let code = response_code(answer)?
+        for cal in cals {
+            if slug(cal.info.path) == item.event.calendar {
+                let result = respond(item.path, cal, code, zone)?
+                std.sys.Stdio.write_out("$result\n")?
+                count = count + 1
+            }
+        }
+    }
+    if items.len() == 0 { return dim("No pending invites.") }
+    if count == 0 { return dim("No changes made.") }
+    let noun = if count == 1 { "invite" } else { "invites" }
+    "Updated $count $noun.\n$hint"
+}

@@ -1,0 +1,100 @@
+namespace caldir
+
+// The upstream archive replaces the CLI as well as installed providers.
+fn get_release(url: str, limit: u64) -> Vec<u8> needs { std.sys.Process }
+    fails { std.sys.IoError, SyncError } {
+    let cmd = std.sys.argv_command(["curl", "-q", "--fail", "--silent", "--location", "--proto", "=https",
+        "--max-time", "120", "--max-filesize", "$limit", "--", url.clone()].to_vec())
+    cmd.stdout = .Capture
+    let output = std.sys.run_bytes(cmd, limit)?
+    if output.status != std.sys.Exit.Code(0) || output.truncated { fail SyncError { message: "Failed to download Caldir release" } }
+    output.stdout.clone()
+}
+
+fn platform(binary: [u8]) -> str fails { SyncError } {
+    if binary.len() >= 20 && binary[0] == 127 && binary[1] == 69 && binary[2] == 76 && binary[3] == 70 &&
+        binary[4] == 2 && binary[5] == 1 && binary[19] == 0 {
+        if binary[18] == 62 { return "x86_64-unknown-linux-musl" }
+        if binary[18] == 183 { return "aarch64-unknown-linux-musl" }
+    }
+    fail SyncError { message: "Unsupported Caldir executable format" }
+}
+
+fn stage_release(dir: str, archive: str, target: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, SyncError } {
+    let list = std.sys.argv_command(["tar", "-tzf", archive.clone()].to_vec())
+    list.stdout = .Capture
+    let output = std.sys.Process.run_status(list)?
+    if output.status != std.sys.Exit.Code(0) { fail SyncError { message: "Invalid Caldir archive" } }
+    let names: Vec<str> = Vec.new()
+    for member_name in std.text.split(output.stdout, "\n") {
+        let name = slug(member_name)
+        if member_name != name && member_name != "./$name" { continue }
+        if name != "caldir" && !(name.starts_with("caldir-provider-") && (provider_name(name) ?? "") != "") { continue }
+        if !std.sys.Fs.exists("$dir/$name")? { continue }
+        if names.contains(name) { fail SyncError { message: "Duplicate binary in release" } }
+        check_kind("$dir/$name", .File)?
+        let cmd = std.sys.argv_command(["tar", "-xOzf", archive.clone(), "--", member_name.clone()].to_vec())
+        cmd.stdout = .Capture
+        let result = std.sys.run_bytes(cmd, 134217728)?
+        if result.status != std.sys.Exit.Code(0) || result.truncated || platform(result.stdout.view_of())? != target {
+            fail SyncError { message: "Invalid release binary $name" }
+        }
+        std.sys.Fs.write("$archive-$name", result.stdout)?
+        names.push(name.clone())
+    }
+    if !names.contains("caldir") { fail SyncError { message: "Missing caldir in release" } }
+    names.sort()
+    names
+}
+
+fn remove_scratch(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.remove_tree(path) catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("Cannot remove $path ($kind)") }
+}
+
+fn cli_update(version: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio }
+    fails { std.sys.IoError, SyncError, std.json.Bad, std.Malformed } {
+    let exe = std.sys.Fs.read_link("/proc/self/exe")?
+    if exe.starts_with("/nix/store/") { fail SyncError { message: "caldir is managed by Nix. Update it by bumping the caldir flake input instead." } }
+    let path = std.text.rsplit_once(exe, "/") catch { std.NotFound => fail SyncError { message: "Could not determine install directory" } }
+    if path.after != "caldir" { fail SyncError { message: "Expected installed caldir executable" } }
+    let dir = path.before.clone()
+    let data = get_release("https://api.github.com/repos/t4t5/caldir/releases/latest", 4194304)?
+    let release = std.json.Value.parse(std.text.from_utf8_slice(data.view_of())?)?
+    let tag = required_text(release, "tag_name")?
+    let latest = if tag.starts_with("v") { tag[1..tag.len()].clone() } else { tag.clone() }
+    if latest == version {
+        let label = dim("v$version")
+        return "Already up to date ($label)."
+    }
+    let target = platform(std.sys.Fs.read_regular_bounded_nofollow(exe, 134217728)?.view_of())?
+    let name = "caldir-$target.tar.gz"
+    let .List { items } = member(release, "assets") else { fail SyncError { message: "Missing release assets" } }
+    let asset = for i in 0..items.len() {
+        if member(items[i], "name").as_str() == .Some(name.clone()) { break items[i].clone() }
+    } else { fail SyncError { message: "No release found for platform: $name" } }
+    let url = required_text(asset, "browser_download_url")?
+    if url != "https://github.com/t4t5/caldir/releases/download/$tag/$name" { fail SyncError { message: "Unexpected release URL" } }
+    let expected = required_text(asset, "digest")?
+    let bytes = get_release(url, 134217728)?
+    if expected != "sha256:${digest(bytes.view_of())}" { fail SyncError { message: "Release checksum mismatch" } }
+    let nonce = std.Uuid.v4() catch { std.os.Errno { .. } => fail SyncError { message: "Cannot create temporary directory" } }
+    let tmp = "$dir/.caldir-update-$nonce"
+    std.sys.Fs.create_dir_mode(tmp, 448)?
+    defer remove_scratch(tmp)
+    let archive = "$tmp/archive"
+    std.sys.Fs.write(archive, bytes)?
+    let names = stage_release(dir, archive, target)?
+    let lines: Vec<str> = Vec.new()
+    let old = dim("v$version")
+    let new_label = color("v$latest", "32")
+    lines.push("  \x1b[1mcaldir\x1b[0m  $old → $new_label")
+    for file in names {
+        let data = std.sys.Fs.read_regular_bounded_nofollow("$archive-$file", 134217728)?
+        std.sys.Fs.write("$dir/$file", data.view_of().to_vec())?
+        if file != "caldir" { lines.push("  $file") }
+    }
+    lines.push("")
+    lines.push(color("Updated to v$latest!", "32"))
+    std.text.join(lines, "\n")
+}

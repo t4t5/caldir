@@ -1,6 +1,6 @@
 # Caldir in Blood
 
-This experimental Blood 0.0.24 CLI reads and writes Caldir directories and speaks the Caldir provider protocol. **Use disposable fixtures only.** A push can change or delete remote events. The [evaluation](EVALUATION.md) records the migration decision, measured results and gaps. The Rust product and release workflow remain separate.
+The experimental Linux `caldir` implements the project's 17 commands in Blood 0.0.24 and uses the existing provider protocol. **Use disposable fixtures only.** It reads the normal Caldir configuration and can change or delete remote events. The [evaluation](EVALUATION.md) records which behaviors have been compared with Rust and where they differ. The Rust product and release workflow remain separate.
 
 ## Try it on hal-1
 
@@ -9,17 +9,35 @@ From the worktree root, with Rust installed, run the following commands. The fir
 ```sh
 export NIX_CONFIG='extra-experimental-features = nix-command flakes'
 nix-shell blood/shell.nix --run 'bash blood/verify.sh'
+bash blood/demo.sh --cli
+target/blood-cli/caldir --help
+```
+
+[`demo.sh --cli`](demo.sh) isolates HOME, XDG configuration and provider storage and restricts PATH to the Rust fixture provider. It seeds two local and four remote events, creates “Review notes” with a reminder, runs `sync`, checks for an empty `status` and verifies six visible occurrences through `events --json`. It removes all temporary state on exit. The demo needs Bash and jq.
+
+## Building the Linux CLI
+
+```sh
+nix-shell blood/shell.nix --run 'bash blood/build-cli.sh'
+nix-shell blood/shell.nix --run 'bash blood/verify-cli.sh'
+```
+
+The first command builds `target/blood-cli/caldir`. [The build script](build-cli.sh) uses Python and the Rust CLI to embed the version, help text and five completion scripts in a temporary Blood entry point. The executable handles commands in Blood without running the Rust CLI or Python. Providers remain separate programs on PATH. Set `TZ` to an IANA zone when the local zone cannot be identified. Named zones require system zoneinfo.
+
+The second command rebuilds the CLI and runs the focused integration suite, including a loopback listener for simulated provider sign-in. The full verification above includes this suite. No account is required. Do not run `update` on the experimental installation. It uses curl, tar and gzip to install upstream releases, which currently replace the Blood binary with Rust. The tests substitute a local archive and a temporary installation.
+
+## Explicit-path fixture harness
+
+The full verification also builds `target/caldir-blood-release` for inspecting sync plans and individual files.
+
+```sh
 bash blood/demo.sh
 target/caldir-blood-release list blood/fixtures/complex.ics
 target/caldir-blood-release roundtrip < blood/fixtures/complex.ics
 PATH="$PWD/target/debug/examples" target/caldir-blood-release preview blood/fixtures/local.ics
 ```
 
-[`demo.sh`](demo.sh) creates two temporary directories with two local events and four remote events. It restricts PATH to the Rust fixture provider and isolates HOME, XDG configuration and provider storage. It pulls four changes, pushes one, checks for an empty plan and prints five saved identities. It removes the temporary directories on exit. It needs Bash and jq.
-
-## Working with fixture directories
-
-The CLI takes explicit paths. It doesn't open your global Caldir configuration. Use only trusted directories and provider executables. The [demo](demo.sh) shows how to set up a writable provider with a temporary storage directory. Running any provider command outside that environment can reach an installed provider and its credentials.
+Without `--cli`, [the demo](demo.sh) uses the same isolated setup, pulls four changes, pushes one, checks for an empty plan and prints five saved identities. The harness takes explicit paths and leaves the global Caldir configuration alone. Running any provider command outside the demo environment can reach an installed provider and its credentials.
 
 | Command | Effect |
 | --- | --- |
@@ -41,11 +59,11 @@ Successful writes save full ICS bases under `.caldir/state/bases/` and retain id
 
 A provider rejection leaves other changes eligible to run. An interrupted request, malformed reply or local failure after a request can leave `.caldir/state/pending-push.json` containing the attempted command and ICS. Check `pending_push` in status. Compare the marker, the remote fixture and the local file, reconcile the result including any assigned UID, and remove the marker only after resolving the discrepancy. Further writes to that connected calendar stop while it exists. Rust does not check the marker. For a disposable demo, start again with a fresh fixture.
 
-## Read-only commands
+### Read-only harness commands
 
 `list` reads calendar directories or individual VCALENDAR files and emits JSON with the projected VEVENTs. `roundtrip` accepts a single VCALENDAR on stdin and writes normalized ICS. `preview` starts only `caldir-provider-blood-fixture` from PATH, sends one JSON `list_events` request, closes stdin and checks the response, exit status and five-second timeout. The bundled provider uses Caldir’s Rust RPC handler and embedded fixtures. Preview assumes an empty history, treats local fixtures as in-window and fetches the fixed 1970–2100 range. Only incoming changes are shown. These commands never apply changes.
 
-## Diff a snapshot
+### Diff a snapshot
 
 `raw-diff` consumes a JSON array of snapshots and returns one ordered incoming and outgoing plan for each. Each local file, remote item and full base must contain exactly one VEVENT. Use Unix seconds for the half-open window and seconds plus nanoseconds for file mtimes. The remote array represents the provider’s already filtered response. Set `window.local_zone` to an IANA name for DATE and floating times. It defaults to UTC.
 
@@ -68,13 +86,16 @@ This returns an incoming create at remote index 0. A local item has shape `{"ics
 ## Reproduce the evaluation
 
 ```sh
+nix-shell blood/shell.nix --run 'bash blood/bench.sh --cli'
 nix-shell blood/shell.nix --run 'bash blood/bench.sh --sync'
 nix-shell blood/shell.nix --run 'bash blood/bench.sh'
 nix-shell blood/shell.nix --arg cross true --run 'bash blood/cross.sh'
 nix-shell blood/shell.nix --run 'bash blood/package.sh'
 ```
 
-`verify.sh` checks the standalone packages, VM and native tests, debug and release parity, isolated provider reads and writes, shared Rust and Blood state, raw snapshots, sync histories, the 160-case matrix and deliberate fault detection. `bench.sh --sync` compares release CLIs against the same writable local provider. `bench.sh` times fresh processes, release builds and edits in temporary source copies. `cross.sh` builds static Linux binaries for x86-64 and ARM64, verifies the latter under QEMU and checks both against native output and exercises import and push through a local echo provider. The optional cross shell may build a musl sysroot on first use. Linux archives include fixtures and notices. Provider executables ship separately.
+`verify.sh` checks the standalone packages, VM and native tests, debug and release parity, isolated provider reads and writes, shared Rust and Blood state, raw snapshots, sync histories, the 160-case matrix and deliberate fault detection. `bench.sh --cli` compares both release CLIs against the same writable local provider. `bench.sh --sync` repeats the comparison with the explicit-path Blood harness. `bench.sh` times fresh processes, release builds and edits in temporary source copies.
+
+`cross.sh` builds static Linux binaries for x86-64 and ARM64 and runs the ARM64 checks under QEMU. It compares harness output and exercises import, push, event creation, JSON output and sync through a local echo provider. The optional cross shell may build a musl sysroot on first use. Linux archives include fixtures and notices. Provider executables ship separately.
 
 `package.sh` creates versioned MIT source archives for [icalendar](icalendar/README.md) and [rrule](rrule/README.md), extracts each into a clean directory, runs its tests and builds [a separate consumer](experiments/consumer.blood.in) against both. Archives and checksum lists live under `target/blood-dist/`. Each library directory can be tagged in its own Git repository or consumed as a workspace member. The scripts never publish.
 

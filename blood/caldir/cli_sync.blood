@@ -1,0 +1,298 @@
+namespace caldir
+
+@derive(Copy)
+struct Counts { created: u64 = 0, updated: u64 = 0, deleted: u64 = 0 }
+
+fn tally(mut totals: Counts, changes: Vec<Change>) {
+    for c in changes {
+        if c.action == "create" { totals.created = totals.created + 1 }
+        if c.action == "update" { totals.updated = totals.updated + 1 }
+        if c.action == "delete" { totals.deleted = totals.deleted + 1 }
+    }
+}
+
+fn total(c: Counts) -> u64 { c.created + c.updated + c.deleted }
+
+fn counts_text(c: Counts) -> str {
+    "${c.created} created, ${c.updated} updated, ${c.deleted} deleted"
+}
+
+struct Display {
+    zone: time.TimeZone, current: i64, format: str, verbose: bool
+}
+
+fn diff_fields(doc: Document, display: Display, zones: Map<str, time.TimeZone>) -> Map<str, str>
+    fails { InvalidIcs, std.Malformed } {
+    let values: Map<str, str> = Map.new()
+    values.insert("status", "confirmed")
+    values.insert("availability", "busy")
+    for part in event_component(doc.wire)?.entries {
+        if part is .Property(prop) {
+            let name = prop.name
+            let v = prop.value
+            if name is "DTSTART" | "DTEND" {
+                let date = date_value(v, prop.parameters, zones)?
+                let all_day = date.kind == "DATE"
+                let wall = if all_day { date.wall } else { local_wall(date.instant, display.zone) }
+                let label = day_label(day_of(wall), display.current)
+                let clock = clock_label(wall, all_day, display.format)
+                values.insert(if name == "DTSTART" { "start" } else { "end" }, "$label, ${std.text.trim(clock)}")
+            }
+            if name is "LOCATION" | "DESCRIPTION" | "SUMMARY" | "URL" {
+                values.insert(std.text.ascii_lower_str(name), text_value(v)?)
+            }
+            if name == "STATUS" { values.insert("status", std.text.ascii_lower_str(v)) }
+            if name == "CLASS" { values.insert("visibility", std.text.ascii_lower_str(v)) }
+            if name == "TRANSP" && v == "TRANSPARENT" { values.insert("availability", "free") }
+            if name == "RRULE" { values.insert("rrule", v.clone()) }
+            if name == "EXDATE" {
+                for raw in std.text.split(v, ",") {
+                    let date = date_value(raw, prop.parameters, zones)?
+                    let all_day = date.kind == "DATE"
+                    let wall = if all_day { date.wall } else { local_wall(date.instant, display.zone) }
+                    let label = day_label(day_of(wall), display.current)
+                    let clock = clock_label(wall, all_day, "24h")
+                    let text = "$label, ${std.text.trim(clock)}"
+                    values.insert("exdate:$text", text)
+                }
+            }
+            if name == "ORGANIZER" { values.insert("organizer", person_label(person_data(prop)?)) }
+        }
+    }
+    values
+}
+
+fn diff_symbol(action: str, title: str) -> str {
+    let code = if action == "create" { "32" } else if action == "update" { "33" } else { "31" }
+    let icon = if action == "create" { "+" } else if action == "update" { "~" } else { "-" }
+    "   ${color(icon, code)} ${color(title, code)}"
+}
+
+fn changes_text(changes: Vec<Change>, incoming: bool, plan: Plan, display: Display,
+                zones: Map<str, time.TimeZone>) -> str fails { InvalidIcs, std.Malformed, SyncError } {
+    let lines: Vec<str> = Vec.new()
+    if !display.verbose && changes.len() > 5 {
+        for action in ["create", "update", "delete"] {
+            let count = changes.filter { c => c.action == action }.len()
+            if count == 0 { continue }
+            let label = if action == "create" { "new" } else if action == "update" { "changed" } else { "deleted" }
+            let noun = if count == 1 { "event" } else { "events" }
+            lines.push(diff_symbol(action, "($count $label $noun)"))
+        }
+        return std.text.join(lines, "\n")
+    }
+    for c in changes {
+        let doc = if c.remote is .Some(j) && (incoming || c.local is .None) {
+            plan.remote.docs[j]
+        } else if c.local is .Some(i) { plan.local.docs[i] }
+        else { fail SyncError { message: "Missing change target" } }
+        let fields = diff_fields(doc, display, zones)?
+        let title = fields.get_cloned("summary") ?? "(Untitled)"
+        let time = dim(fields.get_cloned("start") ?? "")
+        let recurrence = if doc.item.event.recurring { " 🔁" } else { "" }
+        lines.push("${diff_symbol(c.action, title)} $time$recurrence")
+        if c.local is .Some(i) && c.remote is .Some(j) {
+            let old = if incoming { plan.local.docs[i] } else { plan.remote.docs[j] }
+            let previous = diff_fields(old, display, zones)?
+            if !incoming && c.visibility is .Some(v) { fields.insert("visibility", v.clone()) }
+            let before = extra_fields(old)?
+            let after = extra_fields(doc)?
+            for name in ["summary", "description", "location", "start", "end", "status", "rrule", "exdates", "reminders",
+                         "availability", "visibility", "organizer", "url", "attendees", "attachments", "x-properties"] {
+                if name == "exdates" {
+                    for added in [false, true] {
+                        let side = if added { fields } else { previous }
+                        let other = if added { previous } else { fields }
+                        for key in side.keys_view() {
+                            if key.starts_with("exdate:") && !other.contains(key) && side.get_view(key) is .Some(value) {
+                                let sign = if added { color("+", "32") } else { color("-", "31") }
+                                let date = if added { color(value, "32") } else { color(value, "31") }
+                                lines.push("     $sign exdate $date")
+                            }
+                        }
+                    }
+                    continue
+                }
+                if before.contains(name) || after.contains(name) {
+                    let extras = extra_lines(name, before, after)
+                    if extras.len() > 0 {
+                        lines.push("     ${dim(name)}:")
+                        for detail in extras { lines.push("       $detail") }
+                    }
+                    continue
+                }
+                let fallback = if name == "summary" { "(Untitled)" } else { "(none)" }
+                let a = previous.get_cloned(name) ?? fallback
+                let b = fields.get_cloned(name) ?? fallback
+                if a == b { continue }
+                if name == "rrule" && (!previous.contains(name) || !fields.contains(name)) {
+                    let added = fields.contains(name)
+                    let sign = if added { color("+", "32") } else { color("-", "31") }
+                    let value = if added { color(b, "32") } else { color(a, "31") }
+                    lines.push("     $sign rrule $value")
+                } else { lines.push("     ${item_diff(name, a, b)}") }
+            }
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+fn plan_text(mode: str, plan: Plan, display: Display, zones: Map<str, time.TimeZone>) -> str
+    fails { InvalidIcs, std.Malformed, SyncError } {
+    let outgoing = plan.diff.outgoing
+    let incoming = plan.diff.incoming
+    let lines: Vec<str> = Vec.new()
+    if mode != "pull" && outgoing.len() > 0 {
+        if mode == "discard" { lines.push(dim("   Local changes (to discard):")) }
+        else if mode != "push" { lines.push(dim("   Local changes (to push):")) }
+        lines.push(changes_text(outgoing, false, plan, display, zones)?)
+    }
+    if !(mode is "push" | "discard") && incoming.len() > 0 {
+        if lines.len() > 0 { lines.push("") }
+        if mode != "pull" { lines.push(dim("   Remote changes (to pull):")) }
+        lines.push(changes_text(incoming, true, plan, display, zones)?)
+    }
+    if lines.len() == 0 {
+        lines.push(dim(match mode {
+            "pull" => "   No changes to pull", "push" => "   No changes to push",
+            "discard" => "   Nothing to discard", _ => "   No changes"
+        }))
+    }
+    if plan.report.pending_push { lines.push("   Uncertain previous push. Reconcile .caldir/state/pending-push.json before syncing.") }
+    std.text.join(lines, "\n")
+}
+
+struct PendingDiscard { config: Connection, plan: Plan }
+
+fn sync_one(opts: Options, cal: Connection, window: Window, display: Display, mut pulled: Counts, mut pushed: Counts,
+            mut pending: Vec<PendingDiscard>) -> str
+    needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, std.json.Bad, ProviderError, SyncError, InvalidIcs, std.Malformed, std.Overflow } {
+    let zones: Map<str, time.TimeZone> = Map.new()
+    zones.insert("", display.zone.clone())
+    let plan = sync_plan(opts, cal, window, mut zones)?
+    let text = plan_text(opts.mode, plan, display, zones)?
+    if opts.mode == "status" { return text }
+    if opts.mode == "discard" {
+        if plan.diff.outgoing.len() > 0 { pending.push(PendingDiscard { config: cal.clone(), plan }) }
+        return text
+    }
+    if (opts.mode is "push" | "sync") && !opts.force {
+        let warning = push_warning(plan)
+        if warning != "" {
+            if opts.mode == "sync" {
+                let pull = opts.clone()
+                pull.mode = "pull"
+                let _ = apply_plan(pull, cal, plan, mut zones)?
+                tally(mut pulled, plan.diff.incoming)
+            }
+            return "$text\n$warning"
+        }
+    }
+    let _ = apply_plan(opts, cal, plan, mut zones)?
+    if opts.mode is "sync" | "pull" { tally(mut pulled, plan.diff.incoming) }
+    if opts.mode is "sync" | "push" { tally(mut pushed, plan.diff.outgoing) }
+    text
+}
+
+fn cli_sync(cfg: Settings, cmd: Command, cals: Vec<Connection>, zone: time.TimeZone)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Env }
+    fails { std.sys.IoError, Usage, SyncError, std.Malformed } {
+    let opts = Options { cli_compat: true, mode: cmd.mode.clone(), dir: "", force: cmd.flags.contains("--force"), timeout: cmd.timeout,
+        from: cmd.flags.get_cloned("--from"), to: cmd.flags.get_cloned("--to") }
+    let window = sync_window(opts, zone)?
+    window.to = window.to - 1
+    let display = Display { zone: zone.clone(), current: today(zone), format: cfg.format.clone(), verbose: cmd.flags.contains("--verbose") }
+    let pulled = Counts {}
+    let pushed = Counts {}
+    let pending: Vec<PendingDiscard> = Vec.new()
+    let installed = providers()
+    for i in 0..cals.len() {
+        let cal = cals[i]
+        opts.dir = cal.info.path.clone()
+        let header = "📅 ${slug(opts.dir)}"
+        if cal.info.read_only && opts.mode == "status" {
+            let label = dim("(read-only)")
+            header = "$header $label"
+        }
+        if i != 0 { std.sys.Stdio.write_out("\n")? }
+        if cal.info.provider is .Some(name) && !installed.contains(name) {
+            let error = color("Provider $name not found", "31")
+            std.sys.Stdio.write_out("   $error\n")?
+            continue
+        }
+        std.sys.Stdio.write_out("$header\n")?
+        let result = try {
+            if opts.mode is "status" | "discard" { sync_one(opts, cal, window, display, mut pulled, mut pushed, mut pending)? }
+            else {
+                std.sys.Fs.with_lock("${opts.dir}/.caldir/blood.lock", .ExclusiveNonBlocking, { =>
+                    sync_one(opts, cal, window, display, mut pulled, mut pushed, mut pending)?
+                })?
+            }
+        } catch {
+            SyncError { message } => sync_error_line(message),
+            InvalidIcs { message } => sync_error_line(message),
+            ProviderError { message, .. } => sync_error_line(message),
+            std.sys.IoError { kind, path } => "   $kind ($path)",
+            std.json.Bad { .. } => "   Invalid JSON payload",
+            std.Malformed => "   Malformed input", std.Overflow => "   Value out of range"
+        }
+        if result != "" { std.sys.Stdio.write_out("$result\n")? }
+    }
+    if pending.len() > 0 {
+        for item in pending { tally(mut pushed, item.plan.diff.outgoing) }
+        if !opts.force {
+            let count = total(pushed)
+            let noun = if count == 1 { "change" } else { "changes" }
+            let input = std.io.StdinLineReader.new(std.io.Options {})
+            let answer = ask(mut input, "Discard $count $noun? [y/N]")?
+            if !(std.text.ascii_lower_str(answer) is "y" | "yes") { return }
+        }
+        for item in pending {
+            opts.dir = item.config.info.path.clone()
+            let zones: Map<str, time.TimeZone> = Map.new()
+            zones.insert("", zone.clone())
+            let _ = std.sys.Fs.with_lock("${opts.dir}/.caldir/blood.lock", .ExclusiveNonBlocking, { =>
+                let current = history(opts.dir, mut zones) catch {
+                    InvalidIcs { .. } | std.Overflow => fail SyncError { message: "Invalid sync history" },
+                    _ => ?
+                }
+                if !same_history(current, item.plan.past) { fail SyncError { message: "Sync history changed before discard" } }
+                apply_plan(opts, item.config, item.plan, mut zones)?
+            })?
+        }
+    }
+    if total(pulled) + total(pushed) > 0 { std.sys.Stdio.write_out("\n")? }
+    if total(pulled) > 0 { std.sys.Stdio.write_out("Pulled: ${counts_text(pulled)}\n")? }
+    if total(pushed) > 0 {
+        let count = total(pushed)
+        let noun = if count == 1 { "change" } else { "changes" }
+        let label = if opts.mode == "discard" { "Discarded $count $noun" } else { "Pushed" }
+        std.sys.Stdio.write_out("$label: ${counts_text(pushed)}\n")?
+    }
+}
+
+fn sync_error_line(message: str) -> str {
+    let err = color(message, "31")
+    "   $err"
+}
+
+fn push_warning(plan: Plan) -> str {
+    let counts = Counts {}
+    tally(mut counts, plan.diff.outgoing)
+    let lines: Vec<str> = Vec.new()
+    if counts.deleted >= 10 {
+        lines.push(sync_error_line("You are about to delete ${counts.deleted} events! If you're sure, re-run with --force. Otherwise, run \"caldir discard\" to restore from remote."))
+    }
+    if counts.created >= 10 {
+        let invites: u64 = 0
+        for change in plan.diff.outgoing {
+            if change.action == "create" && change.local is .Some(i) && plan.local.docs[i].item.event.content.contains("ATTENDEE:") {
+                invites = invites + 1
+            }
+        }
+        let risk = if invites == 0 { "" } else { " ($invites with attendees, which may send invitations)" }
+        lines.push(sync_error_line("You are about to create ${counts.created} events$risk! If you're sure, re-run with --force. Otherwise, run \"caldir discard\" to undo local changes."))
+    }
+    std.text.join(lines, "\n")
+}

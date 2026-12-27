@@ -9,7 +9,7 @@ let rule = rrule.parse("FREQ=WEEKLY;COUNT=2")?
 let found = rrule.any_day(rule, first, next, { date => date == next })?
 ```
 
-Pass the property value without the `RRULE:` prefix. `any_day` visits matching dates from the start through the last date inclusive, stopping when the predicate succeeds. COUNT counts selected dates before the predicate, so exclusions can be handled inside it. Invalid month days are skipped. Use a start consistent with the recurrence pattern. A search covering more than 220,000 days between endpoints fails.
+Pass the property value without the `RRULE:` prefix. `any_day` visits matching dates from the start through the last date inclusive, stopping when the predicate succeeds. COUNT counts selected dates before the predicate, so exclusions can be handled inside it. Invalid month days are skipped. `dates(rule, start, first, last)` returns the matching dates in an inclusive range. Matches before `first` still count toward COUNT. Use a start consistent with the recurrence pattern. A search covering more than 220,000 days between endpoints fails.
 
 Supported frequencies are DAILY, WEEKLY, MONTHLY and YEARLY. Filters include INTERVAL up to 1,000, COUNT, inclusive DATE UNTIL, WKST, BYMONTH, signed BYMONTHDAY and BYDAY. Ordinals from ±1 through ±5 require MONTHLY or YEARLY with BYMONTH. Unsupported parts such as BYSETPOS and sub-day filters return `rrule.Invalid`.
 

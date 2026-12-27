@@ -40,8 +40,10 @@ fn text_value(input: str) -> str fails { InvalidIcs } {
     }
 }
 
+struct Projection { item: ListedEvent, schedule: Schedule }
+
 fn project_event(component: icalendar.Component, mtime: Option<Timestamp>,
-                 zones: Map<str, time.TimeZone>, window: Option<Window>) -> ListedEvent
+                 zones: Map<str, time.TimeZone>, window: Option<Window>) -> Projection
     fails { InvalidIcs, std.Malformed, std.Overflow } {
     let fields: Vec<str> = Vec.new()
     let attendees: u64 = 0
@@ -168,9 +170,8 @@ fn project_event(component: icalendar.Component, mtime: Option<Timestamp>,
             }
         }
     }
-    if uid == "" || start == "" {
-        fail InvalidIcs { message: "VEVENT requires UID and DTSTART" }
-    }
+    if uid == "" { fail InvalidIcs { message: "event is missing a UID" } }
+    if start == "" { fail InvalidIcs { message: "event is missing a start time (DTSTART)" } }
     let span = event_span(schedule)?
     if schedule.end is .Some(_) || schedule.duration is .Some(_) {
         let .Some(first) = schedule.start else { fail InvalidIcs { message: "Missing DTSTART" } }
@@ -194,7 +195,7 @@ fn project_event(component: icalendar.Component, mtime: Option<Timestamp>,
         },
         sequence
     }
-    ListedEvent { event, summary, start }
+    Projection { item: ListedEvent { event, summary, start }, schedule }
 }
 
 fn calendar(bytes: [u8]) -> icalendar.Component fails { InvalidIcs, std.Malformed } {
@@ -213,7 +214,7 @@ fn project(root: icalendar.Component, mtime: Option<Timestamp>, zones: Map<str, 
     let events: Vec<ListedEvent> = Vec.new()
     for entry in root.entries {
         if entry is .Component(child) && child.name == "VEVENT" {
-            events.push(project_event(child, mtime, zones, window)?)
+            events.push(project_event(child, mtime, zones, window)?.item.clone())
         }
     }
     events

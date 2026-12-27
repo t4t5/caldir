@@ -6,6 +6,7 @@ dist=$PWD/../target/blood-dist
 mkdir -p "$dist"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
+bash build-cli.sh --cross
 blood pkg fetch --frozen
 blood build caldir.main --release -o "$work/native"
 export BLOOD_CLANG="$BLOOD_CC"
@@ -28,6 +29,7 @@ for arch in x86_64 aarch64; do
     dir=$work/$name
     mkdir -p "$dir"
     blood build caldir.main --release --target "$triple" -o "$dir/caldir-blood"
+    cp "../target/blood-cli/$triple/caldir" "$dir/"
     cp ../LICENSE "$dir/"
     cp -R fixtures "$dir/"
     mkdir "$dir/blood-notices"
@@ -36,7 +38,7 @@ for arch in x86_64 aarch64; do
     cat > "$dir/README.md" <<'README'
 # Caldir Blood offline evaluation
 
-This experimental CLI requires Linux and system IANA zoneinfo. Use only with disposable fixtures. Import, pull and push can change files and push can change remote events. The provider commands require a separate executable on PATH. No provider is bundled.
+This experimental CLI requires Linux and system IANA zoneinfo. Use only with disposable fixtures. Import, pull and push can change files and push can change remote events. The provider commands require a separate executable on PATH. No provider is bundled. The caldir binary reads the standard config. Its update command installs upstream releases, which currently ship the Rust CLI. The caldir-blood binary is the explicit-path test harness.
 
 ```sh
 ./caldir-blood list fixtures/complex.ics
@@ -44,6 +46,10 @@ This experimental CLI requires Linux and system IANA zoneinfo. Use only with dis
 calendar=$(mktemp -d)
 ./caldir-blood import "$calendar" fixtures/local.ics
 ./caldir-blood list "$calendar"
+mkdir -p "$calendar/home/caldir"
+mkdir -p "$calendar/home/caldir/personal"
+HOME="$calendar/home" XDG_CONFIG_HOME="$calendar/home/.config" TZ=UTC ./caldir new Fixture -s 2026-01-05
+HOME="$calendar/home" XDG_CONFIG_HOME="$calendar/home/.config" TZ=UTC ./caldir events --from 2026-01-01 --to 2026-01-31
 ```
 README
     runner=()
@@ -57,6 +63,17 @@ README
     TZ=UTC PATH="$work:$PATH" "${runner[@]}" "$dir/caldir-blood" push "$calendar" --from 2026-01-01 --to 2026-01-31 |
         jq -e '.applied == 2' >/dev/null
     test "$(find "$calendar/.caldir/state/bases" -name '*.ics' | wc -l)" -eq 2
+    (
+        export HOME="$work/$arch-home" TZ=UTC XDG_CONFIG_HOME="$work/$arch-config"
+        mkdir -p "$HOME/caldir/work/.caldir"
+        cp "$calendar/.caldir/config.toml" "$HOME/caldir/work/.caldir/"
+        export PATH="$work:$PATH"
+        "${runner[@]}" "$dir/caldir" new Example -s 2026-01-04T16:30 >/dev/null
+        "${runner[@]}" "$dir/caldir" events --json --from 2026-01-01 --to 2026-01-31 |
+            jq -e 'length == 1 and .[0].title == "Example"' >/dev/null
+        "${runner[@]}" "$dir/caldir" sync -c work --from 2026-01-01 --to 2026-01-31 | grep -q 'Pushed: 1 created'
+        test "$(find "$HOME/caldir/work/.caldir/state/bases" -name '*.ics' | wc -l)" -eq 1
+    )
     tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$work" -cf - "$name" |
         gzip -n > "$dist/$name.tar.gz"
     archives+=("$name.tar.gz")

@@ -1,0 +1,157 @@
+namespace caldir
+
+struct Settings {
+    home: str,
+    path: str,
+    calendar_dir: str = "~/caldir",
+    format: str = "24h",
+    default_calendar: Option<str> = .None,
+    reminders: Vec<str>,
+    has_reminders: bool = false
+}
+
+fn data_dir(cfg: Settings) -> str {
+    let dir = cfg.calendar_dir
+    if dir == "~" { return cfg.home.clone() }
+    if dir.starts_with("~/") { return "${cfg.home}${dir[1..dir.len()]}" }
+    dir.clone()
+}
+
+fn human_delay(n: u64) -> str {
+    let parts: Vec<str> = Vec.new()
+    let days = n / 1440
+    if days == 1 { parts.push("1day") }
+    if days > 1 { parts.push("${days}days") }
+    if n % 1440 >= 60 { parts.push("${n % 1440 / 60}h") }
+    if n % 60 > 0 { parts.push("${n % 60}m") }
+    if parts.len() == 0 { "0s" } else { std.text.join(parts, " ") }
+}
+
+fn settings() -> Settings needs { std.sys.Fs, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed, SyncError, Usage } {
+    let .Some(home) = std.sys.Env.var("HOME") else { fail SyncError { message: "Missing HOME" } }
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    let dir = if xdg.starts_with("/") { xdg.clone() } else { "$home/.config" }
+    let path = "$dir/caldir/config.toml"
+    let cfg = Settings { home, path: path.clone(), reminders: Vec.new() }
+    if !std.sys.Fs.exists(path)? { return cfg }
+    let doc = toml.parse(read_file(path)?) catch {
+        toml.Error { line, col, .. } => fail SyncError { message: "Invalid TOML at $path:$line:$col" },
+        _ => ?
+    }
+    let .Table { entries } = doc else { fail SyncError { message: "Expected config table" } }
+    for entry in entries {
+        let key = entry.key
+        if key == "default_reminders" {
+            let .Array { items } = entry.value else { fail SyncError { message: "Expected default_reminders list" } }
+            cfg.has_reminders = true
+            for item in items {
+                let .Str { v } = item else { fail SyncError { message: "Expected reminder duration" } }
+                cfg.reminders.push(human_delay(duration_ns(v)? / 60000000000))
+            }
+        }
+        if key is "calendar_dir" | "default_calendar" | "time_format" {
+            let .Str { v } = entry.value else { fail SyncError { message: "Expected string for $key" } }
+            if key == "calendar_dir" { cfg.calendar_dir = v.clone() }
+            if key == "default_calendar" { cfg.default_calendar = .Some(v.clone()) }
+            if key == "time_format" {
+                if !(v is "12h" | "24h") { fail SyncError { message: "Expected 12h or 24h" } }
+                cfg.format = v.clone()
+            }
+        }
+    }
+    cfg
+}
+
+fn config_view(cfg: Settings, json: bool) -> str {
+    let dir = std.json.encode(cfg.calendar_dir)
+    let fmt = std.json.encode(cfg.format)
+    let opts: Vec<str> = Vec.new()
+    opts.push(if json { "\"calendar_dir\":$dir" } else { "calendar_dir = $dir" })
+    if !json { opts.push("time_format = $fmt") }
+    if cfg.default_calendar is .Some(value) {
+        let arg = std.json.encode(value)
+        opts.push(if json { "\"default_calendar\":$arg" } else { "default_calendar = $arg" })
+    }
+    if cfg.has_reminders {
+        let args = std.text.join(cfg.reminders.map { v => std.json.encode(v) }, ", ")
+        opts.push(if json { "\"default_reminders\":${std.json.encode(cfg.reminders)}" } else { "default_reminders = [$args]" })
+    }
+    if json {
+        opts.push("\"time_format\":$fmt")
+        let content = std.text.join(opts, ",")
+        return "{\"config\":{$content},\"path\":${std.json.encode(cfg.path)}}"
+    }
+    let content = std.text.join(opts, "\n")
+    "Path: ${cfg.path}\n\n$content"
+}
+
+@derive(std.Json)
+struct CalendarView {
+    color: Option<str>, name: Option<str>, provider: Option<str>, read_only: bool, slug: str
+}
+
+fn slug(dir: str) -> str {
+    let pair = std.text.rsplit_once(dir, "/") catch { std.NotFound => { return dir.clone() } }
+    pair.after.clone()
+}
+
+fn select_calendars(cfg: Settings, cmd: Command) -> Vec<Connection>
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, std.Malformed, SyncError } {
+    let dir = data_dir(cfg)
+    let result: Vec<Connection> = Vec.new()
+    let names: Vec<str> = Vec.new()
+    if std.sys.Fs.exists(dir)? {
+        check_kind(dir, .Dir)?
+        let listing = std.os.list_dir_lossless(dir) catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, dir)
+        }
+        if listing.invalid.len() > 0 { fail SyncError { message: "Invalid calendar name in $dir" } }
+        for entry in listing.entries {
+            if entry.kind == std.sys.FileKind.Dir && !entry.name.starts_with(".") {
+                names.push(entry.name.clone())
+            }
+        }
+    }
+    if names.len() == 0 && !(cmd.mode is "calendars" | "pull" | "push" | "sync" | "discard" | "connect") {
+        fail SyncError { message: "No calendars found.\n\nConnect your first calendar with:\n  caldir connect <provider>\n\nExample:\n  caldir connect google" }
+    }
+    if cmd.mode == "calendars" { names.sort() }
+    let selected: Vec<str> = Vec.new()
+    for name in cmd.slugs { selected.push(name.clone()) }
+    if cmd.mode == "new" {
+        if cmd.flags.get_cloned("--calendar") is .Some(name) { selected.push(name) }
+        else if names.len() > 1 && cfg.default_calendar is .Some(name) && names.contains(name) { selected.push(name.clone()) }
+    }
+    if !sync_mode(cmd.mode) {
+        let missing = selected.filter { s => !names.contains(s) }
+        if missing.len() > 0 {
+            let what = if missing.len() > 1 { "Calendars" } else { "Calendar" }
+            let bad = std.text.join(missing, "', '")
+            let available = std.text.join(names, ", ")
+            fail SyncError { message: "$what '$bad' not found. Available: $available" }
+        }
+    }
+    for name in names {
+        if selected.len() == 0 || selected.contains(name) {
+            let cal = connection("$dir/$name")?
+            if !sync_mode(cmd.mode) || cal.info.provider is .Some(_) { result.push(move cal) }
+        }
+    }
+    result
+}
+
+fn calendar_view(cals: Vec<Connection>, json: bool) -> str {
+    let views = cals.map { c => CalendarView { slug: slug(c.info.path), name: c.name.clone(),
+        color: c.color.clone(), read_only: c.info.read_only, provider: c.info.provider.clone() } }
+    if json { return std.json.encode(views) }
+    if views.len() == 0 { return "No calendars found." }
+    let lines = views.map { v =>
+        let name = v.name ?? "-"
+        let color = v.color ?? "-"
+        let ro = if v.read_only { "yes" } else { "no" }
+        let provider = v.provider ?? "-"
+        "${v.slug}\n  name: $name\n  color: $color\n  read only: $ro\n  provider: $provider"
+    }
+    std.text.join(lines, "\n\n")
+}

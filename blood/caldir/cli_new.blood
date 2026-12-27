@@ -1,0 +1,164 @@
+namespace caldir
+
+@derive(Copy)
+struct When { wall: i64, date: bool }
+
+fn parse_clock(text: str) -> i64 fails { Usage } {
+    if text == "noon" { return 43200 }
+    if text == "midnight" { return 0 }
+    let suffix = text.ends_with("am") || text.ends_with("pm")
+    let end = if suffix { text.len() - 2 } else { text.len() }
+    let parts = std.text.split(std.text.trim(text[0..end]), ":")
+    let h = std.num.parse_i64(parts[0]) ?? -1
+    let m: i64 = if parts.len() > 1 { std.num.parse_i64(parts[1]) ?? -1 } else { 0 }
+    let s: i64 = if parts.len() > 2 { std.num.parse_i64(parts[2]) ?? -1 } else { 0 }
+    if parts.len() > 3 || h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59 || (suffix && (h == 0 || h > 12)) {
+        fail Usage { message: "Invalid clock time" }
+    }
+    if suffix { h = h % 12 }
+    if text.ends_with("pm") { h = h + 12 }
+    h * 3600 + m * 60 + s
+}
+
+fn parse_when(input: str, current: i64) -> When fails { Usage } {
+    let value = std.text.ascii_lower_str(std.text.trim(input))
+    if value.len() > 10 && value.byte(10) == 116 && value.byte(4) == 45 {
+        value = std.text.replace(value, "t", " ")
+    }
+    value = std.text.replace(value, " at ", " ")
+    let words = std.text.split(std.text.replace(value, ",", " "), " ").filter { w => w != "" }
+    let day = current
+    let index: u64 = 0
+    if words.len() == 0 || value == "" { fail Usage { message: "Missing date" } }
+    if words[0].contains("-") {
+        day = sync_date(words[0])?
+        index = 1
+    } else if words[0] is "today" | "tomorrow" | "yesterday" | "at" {
+        if words[0] == "tomorrow" { day = day + 1 }
+        if words[0] == "yesterday" { day = day - 1 }
+        index = 1
+    } else {
+        if words[0] == "next" && words.len() > 1 { index = 1 }
+        let days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+        for i in 0..7 {
+            if words[index].len() >= 3 && days[i].starts_with(words[index]) {
+                let delta = (i.to_i64() - weekday(day) + 7) % 7
+                day = day + (if delta == 0 && index == 1 { 7 } else { delta })
+                index = index + 1
+                break
+            }
+        }
+        if index == 0 && words.len() >= 2 {
+            let months = ["january","february","march","april","may","june","july","august","september","october","november","december"]
+            for i in 0..12 {
+                let month_index: u64 = if words[0].len() >= 3 && months[i].starts_with(words[0]) { 0 }
+                    else if words[1].len() >= 3 && months[i].starts_with(words[1]) { 1 } else { continue }
+                let n = std.num.parse_i64(words[1 - month_index]) ?? 0
+                let year = std.time.civil_from_days(current).year
+                index = 2
+                if words.len() > 2 && words[2].len() == 4 && (std.num.parse_i32(words[2]) ?? 0) > 0 {
+                    year = std.num.parse_i32(words[2]) ?? 0
+                    index = 3
+                }
+                day = sync_date("$year-${pad_two(i.to_i64() + 1)}-${pad_two(n)}")?
+                break
+            }
+        }
+    }
+    let clock = ""
+    for i in index..words.len() { clock = "$clock${words[i]}" }
+    let seconds = if clock == "" { 0 } else { parse_clock(clock)? }
+    When { wall: day * 86400 + seconds, date: clock == "" }
+}
+
+fn parse_start(input: str, current: i64) -> When fails { SyncError } {
+    parse_when(input, current) catch {
+        Usage { .. } => fail SyncError { message: "Could not parse date/time: \"$input\"" }
+    }
+}
+
+fn when_field(value: When, name: str) -> str {
+    let text = compact_time(value.wall)
+    if value.date { ";VALUE=DATE:${text[0..8]}" } else { ";TZID=$name:${text[0..15]}" }
+}
+
+fn new_wire(title: str, start: When, end: When, name: str, zone: time.TimeZone, place: str, notes: str, reminders: Vec<str>) -> str
+    needs { std.sys.Clock, std.sys.Random } fails { SyncError, Usage, std.Malformed } {
+    let id = std.Uuid.v4() catch { std.os.Errno { .. } => fail SyncError { message: "Failed to generate UID" } }
+    let now = compact_time(timestamp(std.sys.Clock.wall()).seconds)
+    let block = if start.date { "" } else { timezone_block(name, zone, start.wall, end.wall)? }
+    let text = "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:CALDIR\n${block}BEGIN:VEVENT\nDTSTAMP:$now\n"
+    text = "${text}DTEND${when_field(end, name)}\nDTSTART${when_field(start, name)}\n"
+    if notes != "" { text = "${text}DESCRIPTION:${icalendar.encode_text(notes)}\n" }
+    if place != "" { text = "${text}LOCATION:${icalendar.encode_text(place)}\n" }
+    text = "${text}SUMMARY:${icalendar.encode_text(title)}\nUID:$id@caldir\n"
+    for item in reminders {
+        let n = duration_ns(item)? / 60000000000
+        let trigger = if n == 0 { "PT0S" } else if n % 1440 == 0 { "-P${n / 1440}D" }
+            else if n % 60 == 0 { "-PT${n / 60}H" } else { "-PT${n}M" }
+        text = "${text}BEGIN:VALARM\nACTION:DISPLAY\nDESCRIPTION:Reminder\nTRIGGER;RELATED=START:$trigger\nEND:VALARM\n"
+    }
+    "${text}END:VEVENT\nEND:VCALENDAR\n"
+}
+
+fn create_local(cal: Connection, wire: str, zone: time.TimeZone) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, InvalidIcs, SyncError } {
+    if cal.info.read_only { fail SyncError { message: "Read-only calendar" } }
+    let zones: Map<str, time.TimeZone> = Map.new()
+    zones.insert("", zone.clone())
+    let data: [u8] = wire
+    let doc = document(data, "new", .None, .None, mut zones)?
+    let dir = cal.info.path
+    if cal.info.provider is .None { return install(doc, dir, .None)? }
+    std.sys.Fs.with_lock("$dir/.caldir/blood.lock", .ExclusiveNonBlocking, { =>
+        check_state(dir)?
+        if connection(dir)? != cal { fail SyncError { message: "Calendar configuration changed" } }
+        install(doc, dir, .None)?
+    })?
+}
+
+fn cli_new(cfg: Settings, cmd: Command, cals: Vec<Connection>, zone: time.TimeZone) -> str
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, InvalidIcs, SyncError, Usage } {
+    let input = std.io.StdinLineReader.new(std.io.Options {})
+    let interactive = cmd.args.len() == 0 || !cmd.flags.contains("--start")
+    let title = if cmd.args.len() == 0 { ask(mut input, "  Title")? } else { cmd.args[0].clone() }
+    let current = today(zone)
+    let text = if cmd.flags.get_cloned("--start") is .Some(s) { s.clone() } else { ask(mut input, "  When?")? }
+    let start = parse_start(text, current)?
+    let end = start
+    if cmd.flags.get_view("--end") is .Some(value) {
+        end = parse_start(value, current)?
+        if end.date != start.date {
+            let a = if start.date { "all-day" } else { "timed" }
+            let b = if end.date { "all-day" } else { "timed" }
+            fail SyncError { message: "--start is $a but --end is $b — both must be the same kind" }
+        }
+    } else {
+        let dur = cmd.flags.get_cloned("--duration") ?? ""
+        if dur == "" && interactive { dur = ask(mut input, "  Duration")? }
+        if dur == "" { dur = if start.date { "1d" } else { "1h" } }
+        let secs = (duration_ns(dur)? / 1000000000).to_i64()
+        end.wall = start.wall + secs
+        if end.wall >= 7289654400 { fail SyncError { message: "End date outside supported range" } }
+    }
+    let place = if cmd.flags.get_cloned("--location") is .Some(loc) { loc.clone() }
+                else if interactive { ask(mut input, "  Where? (skip)")? } else { "" }
+    let notes = cmd.flags.get_cloned("--description") ?? ""
+    let delays = if cmd.flags.contains("--no-reminders") || cmd.reminders.len() > 0 { cmd.reminders.clone() } else { cfg.reminders.clone() }
+    let index: u64 = 0
+    if cals.len() > 1 {
+        let names = std.text.join(cals.map { c => slug(c.info.path) }, ", ")
+        if !interactive { fail SyncError { message: "Multiple calendars found ($names). Use --calendar to specify one." } }
+        let choice = ask(mut input, "  Calendar ($names)")?
+        index = for i in 0..cals.len() {
+            if choice == slug(cals[i].info.path) { break i }
+        } else { fail SyncError { message: "Unknown calendar" } }
+    }
+    let name = if start.date && end.date { "UTC" } else { current_zone_name()? }
+    if !time.is_valid_zone_name(name) { fail SyncError { message: "Invalid zone name" } }
+    let wire = new_wire(title, start, end, name, zone, place, notes, delays)?
+    let path = create_local(cals[index], wire, zone)?
+    let shown = if path.starts_with("${cfg.home}/") { "~${path[cfg.home.len()..path.len()]}" } else { path.clone() }
+    color("  Created: $shown", "32")
+}

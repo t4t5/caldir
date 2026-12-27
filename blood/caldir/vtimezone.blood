@@ -1,0 +1,100 @@
+namespace caldir
+
+struct Transition {
+    onset: i64,
+    before: time.ZoneInfo,
+    after: time.ZoneInfo
+}
+
+fn offset_text(value: i32) -> str {
+    let n = if value < 0 { -value.to_i64() } else { value.to_i64() }
+    let sign = if value < 0 { "-" } else { "+" }
+    let seconds = if n % 60 == 0 { "" } else { pad_two(n % 60) }
+    "$sign${pad_two(n / 3600)}${pad_two(n / 60 % 60)}$seconds"
+}
+
+fn observance(t: Transition, negative_dst: bool, rule: str) -> str {
+    let kind = if t.after.is_dst != negative_dst { "DAYLIGHT" } else { "STANDARD" }
+    let start = compact_time(t.onset)
+    let name = t.after.abbrev
+    let text = "BEGIN:$kind\nDTSTART:${start[0..15]}\nTZOFFSETFROM:${offset_text(t.before.offset_secs)}\nTZOFFSETTO:${offset_text(t.after.offset_secs)}\n"
+    if rule != "" { text = "${text}RRULE:$rule\n" }
+    if name != "" && !name.starts_with("+") && !name.starts_with("-") { text = "${text}TZNAME:$name\n" }
+    "${text}END:$kind\n"
+}
+
+fn annual_rule(t: Transition, prefer_last: bool) -> str {
+    let day = day_of(t.onset)
+    let date = std.time.civil_from_days(day)
+    let number = date.day.to_i64()
+    let index = if prefer_last && number + 7 > std.time.days_in_month(date.year, date.month).to_i64() {
+        -1
+    } else { (number - 1) / 7 + 1 }
+    let names = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+    "FREQ=YEARLY;BYMONTH=${date.month.to_i64()};BYDAY=$index${names[weekday(day).to_u64()]}"
+}
+
+fn annual_pair(changes: Vec<Transition>, first: i32, last: i32) -> Vec<str> {
+    let rules: Vec<str> = Vec.new()
+    if changes.len().to_i64() != (last - first + 1).to_i64() * 2 { return rules }
+    for k in 0..2 {
+        let base = changes[k]
+        for prefer in [true, false] {
+            let rule = annual_rule(base, prefer)
+            let matches = true
+            let i = k
+            while i < changes.len() {
+                let t = changes[i]
+                if t.before != base.before || t.after != base.after || annual_rule(t, prefer) != rule ||
+                    t.onset % 86400 != base.onset % 86400 ||
+                    std.time.civil_from_days(day_of(t.onset)).year != first + (i / 2).to_i32() {
+                    matches = false
+                    break
+                }
+                i = i + 2
+            }
+            if matches { rules.push(rule.clone()); break }
+        }
+    }
+    rules
+}
+
+// Use the pre-transition local clock for each observance's DTSTART.
+fn timezone_block(name: str, zone: time.TimeZone, start: i64, end: i64) -> str fails { std.Malformed } {
+    let first = std.time.civil_from_days(day_of(start)).year - 1
+    let last = std.time.civil_from_days(day_of(end)).year + 1
+    let initial = std.time.days_from_civil(std.time.parse_date("$first-01-01")?) * 86400
+    let until = std.time.days_from_civil(std.time.parse_date("${last + 1}-01-01")?) * 86400
+    let changes: Vec<Transition> = Vec.new()
+    let at = initial
+    let before = zone.offset_at(at)
+    let negative_dst = false
+    while at < until {
+        let hi = at + 86400
+        if hi > until { hi = until }
+        if zone.offset_at(hi) == before { at = hi; continue }
+        while hi - at > 1 {
+            let mid = at + (hi - at) / 2
+            if zone.offset_at(mid) == before { at = mid } else { hi = mid }
+        }
+        let after = zone.offset_at(hi)
+        if before.is_dst != after.is_dst && before.offset_secs != after.offset_secs &&
+            after.is_dst == (after.offset_secs < before.offset_secs) { negative_dst = true }
+        changes.push(Transition { onset: hi + before.offset_secs.to_i64(), before: before.clone(), after: after.clone() })
+        before = after.clone()
+        at = hi
+    }
+    let text = "BEGIN:VTIMEZONE\nTZID:$name\n"
+    let rules = annual_pair(changes, first, last)
+    if rules.len() == 2 {
+        for i in 0..2 { text = "$text${observance(changes[i], negative_dst, rules[i])}" }
+    } else {
+        let info = zone.offset_at(initial)
+        let base = Transition { onset: initial + info.offset_secs.to_i64(), before: info.clone(), after: info }
+        let blocks: Vec<str> = Vec.new()
+        blocks.push(observance(base, negative_dst, ""))
+        for t in changes { blocks.push(observance(t, negative_dst, "")) }
+        text = "$text${std.text.join(blocks, "")}"
+    }
+    "${text}END:VTIMEZONE\n"
+}

@@ -12,6 +12,9 @@ struct CalendarInfo {
 @derive(Eq)
 struct Connection {
     info: CalendarInfo,
+    name: Option<str> = .None,
+    color: Option<str> = .None,
+    email: Option<str> = .None,
     params: Vec<str>
 }
 
@@ -71,6 +74,11 @@ fn connection(dir: str) -> Connection needs { std.sys.Fs }
     }
     let .Table { entries } = doc else { fail SyncError { message: "Expected config table" } }
     for opt in entries {
+        if opt.key is "name" | "color" {
+            let .Str { v } = opt.value else { fail SyncError { message: "Expected string for ${opt.key}" } }
+            if opt.key == "name" { config.name = .Some(v.clone()) }
+            else { config.color = .Some(v.clone()) }
+        }
         if opt.key == "read_only" {
             let .Bool { v } = opt.value else { fail SyncError { message: "Expected boolean read_only" } }
             config.info.read_only = v
@@ -89,7 +97,13 @@ fn connection(dir: str) -> Connection needs { std.sys.Fs }
                     config.params.push("${std.json.encode(key)}:${toml.encode_json(field.value, false)}")
                 }
             }
-            if config.info.provider is .None { fail SyncError { message: "Missing remote provider" } }
+            let .Some(provider) = config.info.provider else { fail SyncError { message: "Missing remote provider" } }
+            for field in fields {
+                if field.value is .Str { v } && v.contains("@") &&
+                    (field.key == "${provider}_email" || (config.email is .None && field.key == "${provider}_account")) {
+                    config.email = .Some(v.clone())
+                }
+            }
         }
     }
     config

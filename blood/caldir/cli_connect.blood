@@ -1,0 +1,155 @@
+namespace caldir
+
+fn providers() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let names: Vec<str> = Vec.new()
+    let path = std.sys.Env.var("PATH") ?? ""
+    for dir in std.text.split(path, ":") {
+        let entries = std.sys.Fs.list(dir) ?? Vec.new()
+        for entry in entries {
+            if entry.name.starts_with("caldir-provider-") && entry.name.len() > 16 {
+                let name = entry.name[16..entry.name.len()].clone()
+                if (provider_name(name) ?? "") != "" && !names.contains(name) {
+                    let executable = std.sys.Fs.stat("$dir/${entry.name}") catch { std.sys.IoError { .. } => { continue } }
+                    if executable.mode & 73 != 0 { names.push(name) }
+                }
+            }
+        }
+    }
+    names.sort()
+    names
+}
+
+fn toml_literal(value: std.json.Value) -> str fails { SyncError } {
+    if value is .Str { value: text } { return toml.format_toml_string(text) }
+    if value is .Bool { .. } || value is .Number { .. } { return "$value" }
+    if value is .List { items } {
+        let elements: Vec<str> = Vec.new()
+        for i in 0..items.len() { elements.push(toml_literal(items[i])?) }
+        let content = std.text.join(elements, ", ")
+        return "[$content]"
+    }
+    if value is .Object { keys, values } {
+        let elements: Vec<str> = Vec.new()
+        for i in 0..keys.len() {
+            elements.push("${toml.format_toml_string(keys[i])} = ${toml_literal(values[i])?}")
+        }
+        let content = std.text.join(elements, ", ")
+        return "{ $content }"
+    }
+    fail SyncError { message: "Unsupported provider configuration value" }
+}
+
+struct Candidate { title: str, config: str, remote: str, writable: bool }
+
+fn remote_key(provider: str, params: Vec<str>) -> str {
+    let fields = params.clone()
+    fields.sort()
+    let key = std.text.join(fields, ",")
+    "$provider:$key"
+}
+
+fn candidate(value: std.json.Value, provider: str) -> Candidate fails { SyncError } {
+    let title = member(value, "name").as_str() ?? provider
+    let data = member(value, "remote")
+    let .Object { keys, values } = data else { fail SyncError { message: "Expected remote configuration" } }
+    if required_text(data, "provider")? != provider { fail SyncError { message: "Unexpected provider in remote configuration" } }
+    let lines: Vec<str> = Vec.new()
+    for key in ["name", "color", "read_only"] {
+        let v = member(value, key)
+        if !v.is_null() { lines.push("$key = ${toml_literal(v)?}") }
+    }
+    lines.push("\n[remote]")
+    let fields: Vec<str> = Vec.new()
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if key is "from" | "to" | "event" { fail SyncError { message: "Reserved remote parameter $key" } }
+        let name = if toml.is_valid_bare_key(key) { key.clone() } else { toml.format_toml_string(key) }
+        lines.push("$name = ${toml_literal(values[i])?}")
+        if key != "provider" { fields.push("${std.json.encode(key)}:${values[i]}") }
+    }
+    let text = std.text.join(lines, "\n")
+    let _ = toml.parse(text) catch { toml.Error { .. } => fail SyncError { message: "Invalid calendar configuration from provider" } }
+    let writable = member(value, "read_only") != std.json.Value.Bool { value: true }
+    Candidate { title: title.clone(), config: "$text\n", remote: remote_key(provider, fields), writable }
+}
+
+fn save_default(cfg: Settings, name: str) needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, SyncError } {
+    let path = cfg.path
+    let parent = std.text.rsplit_once(path, "/") catch { std.NotFound => fail SyncError { message: "Invalid config path" } }
+    std.sys.Fs.make_dir_all(parent.before)?
+    let text = if std.sys.Fs.exists(path)? { read_file(path)? } else { "" }
+    let updated = toml.set_value(text, "default_calendar", toml.format_toml_string(name)) catch {
+        _ => fail SyncError { message: "Failed to set default calendar" }
+    }
+    save(path, updated)?
+}
+
+fn cli_connect(cfg: Settings, cmd: Command, cals: Vec<Connection>, zone: time.TimeZone)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Tty, std.sys.Env, std.sys.Clock, std.sys.Process }
+    fails { std.sys.IoError, SyncError, std.Malformed, Usage, std.json.Bad, ProviderError } {
+    if cmd.args.len() == 0 {
+        let names = providers()
+        let options = if names.len() == 0 { "(none found in PATH)" } else { std.text.join(names, "\n  ") }
+        fail SyncError { message: "Missing provider argument.\n\nUsage:\n  caldir connect <provider>\n\nAvailable providers:\n  $options" }
+    }
+    let provider = provider_name(cmd.args[0])?
+    if !providers().contains(provider) { fail SyncError { message: "Provider $provider not found" } }
+    let input = std.io.StdinLineReader.new(std.io.Options {})
+    let response = provider_calendars(cmd, provider, mut input)?
+    let .List { items } = response else { fail SyncError { message: "Expected calendar list" } }
+    if items.len() == 0 { std.sys.Stdio.write_out("No calendars found.\n")?; return }
+    std.sys.Stdio.write_out("Found ${items.len()} calendar(s).\n\n")?
+    let known: Set<str> = Set.new()
+    for cal in cals {
+        if cal.info.provider is .Some(name) { known.insert(remote_key(name, cal.params)) }
+    }
+    let choices: Vec<Candidate> = Vec.new()
+    for i in 0..items.len() {
+        let item = candidate(items[i], provider)?
+        if known.contains(item.remote) { continue }
+        known.insert(item.remote.clone())
+        choices.push(move item)
+    }
+    if choices.len() == 0 {
+        std.sys.Stdio.write_out("All calendars for this account are already connected.\n")?
+        return
+    }
+    for i in 0..choices.len() { std.sys.Stdio.write_out("  ${i + 1}. ${choices[i].title}\n")? }
+    let answer = ask(mut input, "Select calendars to import (comma-separated numbers, Enter for all, 0 for none)")?
+    if answer == "0" { std.sys.Stdio.write_out("No calendars selected.\n")?; return }
+    let selected: Set<u64> = Set.new()
+    if answer != "" {
+        for raw in std.text.split(answer, ",") {
+            let index = std.num.parse_u64(std.text.trim(raw)) ?? 0
+            if index == 0 || index > choices.len() { fail SyncError { message: "Invalid selection" } }
+            selected.insert(index - 1)
+        }
+    }
+    let root = data_dir(cfg)
+    std.sys.Fs.make_dir_all(root)?
+    check_kind(root, .Dir)?
+    let created: Vec<Connection> = Vec.new()
+    let need_default = cfg.default_calendar is .None
+    for i in 0..choices.len() {
+        if selected.len() > 0 && !selected.contains(i) { continue }
+        let item = choices[i]
+        let base = summary_slug(item.title)
+        let name = base.clone()
+        let n: u64 = 1
+        while std.sys.Fs.exists("$root/$name")? {
+            n = n + 1
+            name = "$base-$n"
+        }
+        let dir = "$root/$name"
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        std.sys.Fs.create_dir_mode("$dir/.caldir", 448)?
+        save("$dir/.caldir/config.toml", item.config)?
+        created.push(connection(dir)?)
+        if need_default && item.writable { save_default(cfg, name)?; need_default = false }
+        std.sys.Stdio.write_out("  $name/ (created)\n")?
+    }
+    std.sys.Stdio.write_out("\nCalendars saved to $root\n\nPulling events...\n\n")?
+    let pull = Command { mode: "pull", timeout: cmd.timeout, slugs: Vec.new(), args: Vec.new(), flags: Map.new(), reminders: Vec.new() }
+    cli_sync(cfg, pull, created, zone)?
+}

@@ -15,6 +15,10 @@ struct Participant {
 }
 
 fn participant(prop: icalendar.Property) -> str fails { InvalidIcs, std.Malformed } {
+    std.json.encode(person_data(prop)?)
+}
+
+fn person_data(prop: icalendar.Property) -> Participant fails { InvalidIcs, std.Malformed } {
     let person = Participant { address: prop.value.clone() }
     if std.text.ascii_lower_str(prop.value).starts_with("mailto:") {
         person.address = prop.value[7..prop.value.len()].clone()
@@ -27,7 +31,7 @@ fn participant(prop: icalendar.Property) -> str fails { InvalidIcs, std.Malforme
             person.status = .Some(value.clone())
         }
     }
-    std.json.encode(person)
+    person
 }
 
 fn reminder(child: icalendar.Component) -> Option<i64> fails { InvalidIcs, std.Malformed } {

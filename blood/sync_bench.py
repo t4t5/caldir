@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from statistics import median
 import subprocess
+import sys
 import tempfile
 from time import perf_counter_ns
 
@@ -63,9 +64,10 @@ def trial(home, binary, size):
 
 
 if __name__ == "__main__":
+    candidate = TARGET / "blood-cli/caldir" if "--cli" in sys.argv else BLOOD
     print("events engine initial_pull_ms idle_ms push_one_ms pull_one_ms", flush=True)
     for size in (100, 1000):
-        times = {RUST: [], BLOOD: []}
+        times = {RUST: [], candidate: []}
         for i in range(8):
             for binary in list(times)[::1 if i % 2 else -1]:
                 with tempfile.TemporaryDirectory(dir=TARGET) as scratch:
@@ -73,4 +75,4 @@ if __name__ == "__main__":
                     if i:
                         times[binary].append(row)
         for binary, samples in times.items():
-            print(size, binary.name, *(round(median(column), 2) for column in zip(*samples)), flush=True)
+            print(size, binary.relative_to(TARGET), *(round(median(column), 2) for column in zip(*samples)), flush=True)

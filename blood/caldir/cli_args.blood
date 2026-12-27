@@ -1,0 +1,120 @@
+namespace caldir
+
+struct Command {
+    mode: str = "",
+    args: Vec<str>,
+    flags: Map<str, str>,
+    slugs: Vec<str>,
+    reminders: Vec<str>,
+    timeout: Option<u64> = .None
+}
+
+fn sync_mode(mode: str) -> bool { mode is "status" | "pull" | "push" | "sync" | "discard" }
+
+fn duration_ns(text: str) -> u64 fails { Usage } {
+    let input = std.text.ascii_lower_str(std.text.trim(text))
+    let total: u64 = 0
+    let i: u64 = 0
+    if input == "0" { return 0 }
+    while i < input.len() {
+        let start = i
+        while i < input.len() && input.byte(i) >= 48 && input.byte(i) <= 57 { i = i + 1 }
+        if i == start || i - start > 10 { fail Usage { message: "Invalid duration: $text" } }
+        let n = std.num.parse_u64(input[start..i]) ?? 0
+        while i < input.len() && input.byte(i) == 32 { i = i + 1 }
+        let unit = i
+        while i < input.len() && input.byte(i) >= 97 && input.byte(i) <= 122 { i = i + 1 }
+        let scale: u64 = match input[unit..i] {
+            "ns" => 1, "us" => 1000, "ms" => 1000000,
+            "s" | "sec" | "secs" | "second" | "seconds" => 1000000000,
+            "m" | "min" | "mins" | "minute" | "minutes" => 60000000000,
+            "h" | "hr" | "hrs" | "hour" | "hours" => 3600000000000,
+            "d" | "day" | "days" => 86400000000000,
+            "w" | "week" | "weeks" => 604800000000000,
+            _ => fail Usage { message: "Invalid duration: $text" }
+        }
+        if n > (3153600000000000000 - total) / scale { fail Usage { message: "Duration too large" } }
+        total = total + n * scale
+        while i < input.len() && input.byte(i) == 32 { i = i + 1 }
+    }
+    if input == "" { fail Usage { message: "Empty duration" } }
+    total
+}
+
+fn command_line(args: Vec<str>) -> Command fails { Usage, SyncError } {
+    let cmd = Command { args: Vec.new(), flags: Map.new(), slugs: Vec.new(), reminders: Vec.new() }
+    let i: u64 = 0
+    let positional = false
+    while i < args.len() {
+        let token = args[i]
+        i = i + 1
+        if token == "--" && !positional { positional = true; continue }
+        if positional || !token.starts_with("-") || token == "-" {
+            if cmd.mode == "" { cmd.mode = token.clone() } else { cmd.args.push(token.clone()) }
+            continue
+        }
+        let mode = cmd.mode
+        let key = token.clone()
+        let supplied: Option<str> = .None
+        if token.starts_with("--") {
+            if token.contains("=") {
+                let pair = std.text.split_once(token, "=") catch { std.NotFound => fail Usage { message: "Invalid argument" } }
+                key = pair.before.clone()
+                supplied = .Some(pair.after.clone())
+            }
+        } else if token.len() >= 2 {
+            key = match token.byte(1) {
+                99 if mode != "new" => "--calendar", 67 if mode == "new" => "--calendar",
+                118 => "--verbose", 97 => "--all", 115 => "--start", 101 => "--end",
+                100 => "--duration", 108 => "--location", 114 => "--reminder",
+                _ => token.clone()
+            }
+            if token.len() > 2 && key != token {
+                let start: u64 = if token.byte(2) == 61 { 3 } else { 2 }
+                supplied = .Some(token[start..token.len()].clone())
+            }
+        }
+        let allowed = match key {
+            "--json" | "--timeout" => true,
+            "--calendar" => sync_mode(mode) || (mode is "events" | "week" | "today" | "new" | "invites"),
+            "--from" | "--to" => sync_mode(mode) || mode == "events",
+            "--verbose" => sync_mode(mode),
+            "--force" => mode is "sync" | "push" | "discard",
+            "--all" => mode == "invites",
+            "--hosted" => mode == "connect",
+            "--start" | "--end" | "--duration" | "--location" | "--description" | "--reminder" | "--no-reminders" => mode == "new",
+            _ => false
+        }
+        if !allowed { fail Usage { message: "unexpected argument '$token' found" } }
+        let value = ""
+        if key is "--verbose" | "--json" | "--force" | "--all" | "--no-reminders" {
+            if supplied is .Some(_) { fail Usage { message: "Unexpected value for $key" } }
+        } else if supplied is .Some(v) { value = v.clone() }
+        else {
+            if i == args.len() || args[i].starts_with("-") { fail Usage { message: "a value is required for '$key'" } }
+            value = args[i].clone()
+            i = i + 1
+        }
+        if key == "--calendar" && mode != "new" {
+            for slug in std.text.split(value, ",") { cmd.slugs.push(slug.clone()) }
+        } else if key == "--reminder" { cmd.reminders.push(value.clone()) }
+        else {
+            if cmd.flags.contains(key) { fail Usage { message: "the argument '$key' cannot be used multiple times" } }
+            if key == "--timeout" { cmd.timeout = .Some(duration_ns(value)?) }
+            if key == "--hosted" && !(value is "true" | "false") { fail Usage { message: "Expected true or false" } }
+            cmd.flags.insert(key.clone(), value.clone())
+        }
+    }
+    let max: u64 = match cmd.mode {
+        "connect" | "new" | "completions" => 1, "rsvp" => 2,
+        "events" | "today" | "week" | "config" | "calendars" | "doctor" | "update" | "invites" => 0,
+        _ if sync_mode(cmd.mode) => 0,
+        _ => fail Usage { message: "unrecognized subcommand '${cmd.mode}'" }
+    }
+    if cmd.args.len() > max { fail Usage { message: "unexpected argument '${cmd.args[max]}' found" } }
+    if cmd.flags.contains("--no-reminders") && cmd.reminders.len() > 0 { fail Usage { message: "--reminder conflicts with --no-reminders" } }
+    if cmd.flags.contains("--json") && !(cmd.mode is "calendars" | "config" | "events" | "invites" | "today" | "week") {
+        fail SyncError { message: "--json is not yet supported for this command" }
+    }
+    cmd
+}

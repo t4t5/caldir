@@ -72,6 +72,18 @@ fn save_known(past: History) needs { std.sys.Fs } fails { std.sys.IoError, SyncE
     if !std.sys.Fs.exists(path)? || read_file(path)? != text { save(path, text)? }
 }
 
+fn same_history(a: History, b: History) -> bool {
+    if a.known.len() != b.known.len() || a.full.len() != b.full.len() { return false }
+    for id in a.known.keys_view() {
+        if a.known.get_cloned(id) != b.known.get_cloned(id) { return false }
+        if a.full.get_view(id) is .Some(doc) {
+            let .Some(other) = b.full.get_view(id) else { return false }
+            if doc.digest != other.digest { return false }
+        }
+    }
+    true
+}
+
 fn history_bases(past: History) -> Vec<Base> {
     let bases: Vec<Base> = Vec.new()
     for id in past.known.keys_view() {

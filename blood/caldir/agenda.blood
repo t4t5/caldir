@@ -1,0 +1,214 @@
+namespace caldir
+
+@derive(std.Json)
+struct NamedValue { name: str, value: str }
+@derive(std.Json)
+struct XValue { name: str, params: Vec<NamedValue>, value: str }
+@derive(std.Json)
+struct Attachment { params: Vec<NamedValue>, uri: str }
+@derive(std.Json)
+struct Guest { email: str, name: Option<str>, status: Option<str> }
+@derive(std.Json)
+struct Host { email: str, name: Option<str> }
+@derive(std.Json, Copy)
+struct Alarm { minutes_before_start: i64 }
+
+@derive(std.Json)
+struct AgendaEvent {
+    all_day: bool,
+    attachments: Vec<Attachment>,
+    attendees: Vec<Guest>,
+    availability: str = "busy",
+    calendar: str,
+    description: Option<str> = .None,
+    end: Option<str> = .None,
+    instance_id: str,
+    last_modified: Option<str> = .None,
+    location: Option<str> = .None,
+    organizer: Option<Host> = .None,
+    recurrence: Option<str> = .None,
+    recurrence_id: Option<str> = .None,
+    recurring: bool = false,
+    reminders: Vec<Alarm>,
+    rsvp: Option<str> = .None,
+    sequence: i32,
+    start: str,
+    status: str = "confirmed",
+    summary: Option<str> = .None,
+    title: Option<str> = .None,
+    tzid: Option<str> = .None,
+    uid: str,
+    url: Option<str> = .None,
+    visibility: Option<str>,
+    x_properties: Vec<XValue>
+}
+
+struct Occurrence { event: AgendaEvent, path: str, instant: i64, wall: i64, last_day: i64 }
+
+fn pad_two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+fn zone_offset(instant: i64, model: DateValue) -> i64 {
+    if model.zone is .Some(zone) { zone.offset_at(instant).offset_secs.to_i64() } else { 0 }
+}
+
+fn event_time(instant: i64, model: DateValue) -> str {
+    if model.kind == "UTC" { return instant_text(instant) }
+    let delta = zone_offset(instant, model)
+    let wall = instant + delta
+    if model.kind == "DATE" { return day_text(day_of(wall)) }
+    let sign = if delta < 0 { "-" } else { "+" }
+    let seconds = if delta < 0 { -delta } else { delta }
+    let time = instant_text(wall)
+    "${time[0..19]}$sign${pad_two(seconds / 3600)}:${pad_two(seconds % 3600 / 60)}"
+}
+
+fn instance_key(instant: i64, start: DateValue) -> str {
+    let text = compact_time(instant + zone_offset(instant, start))
+    if start.kind == "DATE" { return text[0..8].clone() }
+    if start.kind == "FLOAT" { return text[0..15].clone() }
+    if start.kind == "UTC" { return text }
+    "${start.kind}:${text[0..15]}"
+}
+
+fn agenda_event(doc: Document, component: icalendar.Component, cal: Connection, first: DateValue) -> AgendaEvent
+    fails { InvalidIcs, std.Malformed } {
+    let ev = doc.item.event
+    let result = AgendaEvent { all_day: first.kind == "DATE", attachments: Vec.new(), attendees: Vec.new(),
+        calendar: slug(cal.info.path), instance_id: doc.key.clone(), reminders: Vec.new(), sequence: ev.sequence,
+        start: event_time(first.instant, first), uid: ev.id.uid.clone(), visibility: ev.visibility.clone(), x_properties: Vec.new() }
+    if first.kind.starts_with("TZID=") { result.tzid = .Some(first.kind[5..first.kind.len()].clone()) }
+    if ev.id.recurrence_id is .Some(_) {
+        result.recurring = true
+        result.recurrence_id = .Some(doc.key[ev.id.uid.len() + 2..doc.key.len()].clone())
+    }
+    for entry in component.entries {
+        if entry is .Component(child) {
+            if reminder(child)? is .Some(n) { result.reminders.push(Alarm { minutes_before_start: n }) }
+            continue
+        }
+        let .Property(p) = entry else { continue }
+        let v = p.value
+        match p.name {
+            "SUMMARY" => { result.summary = .Some(text_value(v)?); result.title = result.summary.clone() },
+            "DESCRIPTION" => { result.description = .Some(text_value(v)?) },
+            "LOCATION" => { result.location = .Some(text_value(v)?) },
+            "URL" => { result.url = .Some(v.clone()) },
+            "LAST-MODIFIED" => { result.last_modified = .Some(instant_text(utc_timestamp(v)?.seconds)) },
+            "TRANSP" if v == "TRANSPARENT" => { result.availability = "free" },
+            "STATUS" => { result.status = std.text.ascii_lower_str(v) },
+            "ORGANIZER" => {
+                let person = person_data(p)?
+                result.organizer = .Some(Host { email: person.address.clone(), name: person.name.clone() })
+            },
+            "ATTENDEE" => {
+                let person = person_data(p)?
+                let status: Option<str> = .None
+                if person.status is .Some(raw) { status = .Some(std.text.replace(std.text.ascii_lower_str(raw), "-", "_")) }
+                result.attendees.push(Guest { email: person.address.clone(), name: person.name.clone(), status })
+            },
+            _ if p.name == "ATTACH" || p.name.starts_with("X-") => {
+                let params: Vec<NamedValue> = Vec.new()
+                let binary = false
+                for param in parameters(p.parameters)? {
+                    let value = std.text.join(param.values, ",")
+                    if (param.name == "VALUE" && value == "BINARY") || (param.name == "ENCODING" && value == "BASE64") { binary = true }
+                    params.push(NamedValue { name: param.name.clone(), value })
+                }
+                if p.name == "ATTACH" {
+                    if !binary { result.attachments.push(Attachment { params, uri: v.clone() }) }
+                } else { result.x_properties.push(XValue { name: p.name.clone(), params, value: v.clone() }) }
+            },
+            _ => {}
+        }
+    }
+    result.reminders.sort_by_key { a => -a.minutes_before_start }
+    result
+}
+
+fn invite(mut ev: AgendaEvent, cal: Connection) -> bool {
+    let .Some(email) = cal.email else { return false }
+    if ev.organizer is .Some(host) && std.text.eq_ignore_ascii_case(host.email, email) { return false }
+    for guest in ev.attendees {
+        if std.text.eq_ignore_ascii_case(guest.email, email) {
+            ev.rsvp = guest.status.clone()
+            return true
+        }
+    }
+    false
+}
+
+fn occurrence_times(schedule: Schedule, start: DateValue, span: i64, window: Window) -> Vec<i64>
+    fails { InvalidIcs, std.Malformed } {
+    let times: Vec<i64> = Vec.new()
+    let .Some(parsed) = schedule.rule else {
+        if overlaps(start.instant, span, window) { times.push(start.instant) }
+        return times
+    }
+    let rule = parsed.clone()
+    let limit = window.to - 1
+    if rule.until is .Some(v) && v.len() != 8 {
+        let end = date_value(v, "", Map.new())?
+        let through = if v.len() == 15 { end.wall - offset(start.zone, end.wall) } else { end.instant }
+        if through < limit { limit = through }
+        rule.until = .None
+    }
+    let first = std.time.civil_from_days(day_of(window.from - span) - 2)
+    let last = std.time.civil_from_days(day_of(limit) + 2)
+    let dates = rrule.dates(rule, start.date, first, last) catch {
+        rrule.Invalid { reason } => fail InvalidIcs { message: reason }
+    }
+    let clock = start.wall - day_of(start.wall) * 86400
+    for date in dates {
+        let wall = std.time.days_from_civil(date) * 86400 + clock
+        let instant = wall - offset(start.zone, wall)
+        if instant <= limit && overlaps(instant, occurrence_span(schedule, start, wall, span), window) { times.push(instant) }
+    }
+    for value in schedule.added {
+        if overlaps(value.instant, occurrence_span(schedule, start, value.wall, span), window) { times.push(value.instant) }
+    }
+    times
+}
+
+@derive(Copy, Eq)
+enum InviteFilter { Everything, All, Pending }
+
+fn expand_calendar(mut out: Vec<Occurrence>, cal: Connection, window: Window, zone: time.TimeZone,
+                   filter: InviteFilter) needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, InvalidIcs, SyncError } {
+    let zones: Map<str, time.TimeZone> = Map.new()
+    zones.insert("", zone.clone())
+    let group = local_events(cal.info.path, .None, mut zones)?
+    for doc in group.docs {
+        if doc.item.event.cancelled { continue }
+        let component = event_component(doc.wire)?
+        let projection = project_event(component, .None, zones, .None)?
+        let schedule = projection.schedule
+        let .Some(first) = schedule.start else { fail InvalidIcs { message: "Missing start" } }
+        let event = agenda_event(doc, component, cal, first)?
+        let invited = invite(mut event, cal)
+        if filter != InviteFilter.Everything && (!invited || (filter == InviteFilter.Pending && event.rsvp != .Some("needs_action"))) { continue }
+        let span = event_span(schedule)?
+        let seen: Set<i64> = Set.new()
+        for time in occurrence_times(schedule, first, span, window)? {
+            if seen.contains(time) || schedule.removed.contains(time) { continue }
+            seen.insert(time)
+            let item = event.clone()
+            let wall = time + zone_offset(time, first)
+            if schedule.rule is .Some(_) {
+                let key = instance_key(time, first)
+                let normalized = if first.kind.starts_with("TZID=") { compact_time(time) } else { key.clone() }
+                if group.ids.contains(Identity { uid: event.uid.clone(), recurrence_id: .Some(normalized) }) { continue }
+                item.instance_id = "${event.uid}__$key"
+                item.recurrence_id = .Some(key)
+                item.recurring = true
+                item.start = event_time(time, first)
+            }
+            let end = time + occurrence_span(schedule, first, wall, span)
+            if schedule.end is .Some(model) { item.end = .Some(event_time(end, model)) }
+            else if schedule.duration is .Some(_) { item.end = .Some(event_time(end, first)) }
+            let shown = if item.all_day { wall } else { local_wall(time, zone) }
+            let last_day = if item.all_day { day_of(end + zone_offset(end, first)) - 1 } else { day_of(shown) }
+            out.push(Occurrence { event: item, path: doc.path.clone(), instant: time, wall: shown, last_day })
+        }
+    }
+}

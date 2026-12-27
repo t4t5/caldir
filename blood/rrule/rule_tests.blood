@@ -47,3 +47,12 @@ test "UNTIL is inclusive and date-time cutoffs require an explicit clock" {
         assert rejected
     }
 }
+
+test "dates respects earlier occurrences and the last day" {
+    let rule = parse("FREQ=DAILY;COUNT=3")?
+    let first = std.time.parse_date("2024-03-01")?
+    let last = std.time.parse_date("2024-03-02")?
+    let found = dates(rule, std.time.parse_date("2024-02-28")?, first, last)?
+    assert found.len() == 1
+    assert found[0] == first
+}
