@@ -15,7 +15,7 @@ fn fixtures(args: Vec<str>) -> Vec<ListedEvent> needs { std.sys.Fs }
     for i in 1..args.len() {
         let bytes = std.sys.Fs.read_regular_bounded(args[i], 16777216)?
         let stat = std.sys.Fs.stat(args[i])?
-        let parsed = parse_ics(std.text.from_utf8_slice(bytes.view_of())?, .Some(timestamp(stat.modified)))?
+        let parsed = parse_ics(bytes.view_of(), .Some(timestamp(stat.modified)), .None)?
         for item in parsed {
             events.push(item.clone())
         }
@@ -23,12 +23,32 @@ fn fixtures(args: Vec<str>) -> Vec<ListedEvent> needs { std.sys.Fs }
     events
 }
 
-pub fn main()
+fn run()
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { std.sys.IoError, std.json.Bad, std.Malformed, std.Overflow, InvalidIcs, ProviderError, Usage } {
     let args = std.os.args()
     let mode = if args.len() == 0 { "diff" } else { args[0].clone() }
+    if args.len() > 1 && !(mode is "list" | "preview") {
+        fail Usage { message: "Only list and preview accept file arguments" }
+    }
     match mode {
+        "--help" | "-h" => {
+            std.sys.Stdio.write_out("Usage: caldir-blood diff | raw-diff | roundtrip | list FILE... | preview [FILE...]\n")?
+        },
+        "raw-diff" => {
+            let bytes = std.sys.Stdio.read_all_bytes(16777216)?
+            let snapshots: Vec<RawSnapshot> = std.json.decode_bytes(bytes.view_of())?
+            let diffs: Vec<Diff> = Vec.new()
+            for raw in snapshots {
+                diffs.push(raw_diff(raw)?)
+            }
+            std.sys.Stdio.write_out("${std.json.encode(diffs)}\n")?
+        },
+        "roundtrip" => {
+            let bytes = std.sys.Stdio.read_all_bytes(16777216)?
+            let parsed = calendar(bytes.view_of())?
+            std.sys.Stdio.write_out(icalendar.serialize([parsed].to_vec()))?
+        },
         "diff" => {
             let bytes = std.sys.Stdio.read_all_bytes(16777216)?
             let snapshots: Vec<Snapshot> = std.json.decode_bytes(bytes.view_of())?
@@ -39,6 +59,7 @@ pub fn main()
             std.sys.Stdio.write_out("${std.json.encode(diffs)}\n")?
         },
         "list" => {
+            if args.len() < 2 { fail Usage { message: "list requires a calendar file" } }
             let events = fixtures(args)?
             std.sys.Stdio.write_out("${std.json.encode(events)}\n")?
         },
@@ -54,6 +75,23 @@ pub fn main()
             let preview = Preview { local, remote, incoming: diff.incoming }
             std.sys.Stdio.write_out("${std.json.encode(preview)}\n")?
         },
-        _ => { fail Usage { message: "Usage: caldir-blood diff | list FILE... | preview [FILE...]" } }
+        _ => { fail Usage { message: "Usage: caldir-blood diff | raw-diff | roundtrip | list FILE... | preview [FILE...]" } }
     }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let error = try {
+        run()?
+        return
+    } catch {
+        InvalidIcs { message } => message,
+        ProviderError { message } => message,
+        Usage { message } => message,
+        std.sys.IoError { kind, path } => "$kind ($path)",
+        std.json.Bad { .. } => "Invalid JSON payload",
+        std.Malformed => "Malformed input",
+        std.Overflow => "Value out of range"
+    }
+    std.sys.Stdio.eprintln("caldir-blood: $error")
+    std.sys.Process.exit(1)
 }

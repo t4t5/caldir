@@ -1,0 +1,75 @@
+namespace caldir
+
+fn put(mut events: Vec<Event>, event: Event) {
+    for i in 0..events.len() {
+        if events[i].id == event.id {
+            events[i] = event.clone()
+            return
+        }
+    }
+    events.push(event.clone())
+}
+
+fn apply_change(mut state: Snapshot, change: Change, pull: bool, before: Snapshot) {
+    if change.action == "delete" {
+        if pull && change.local is .Some(i) {
+            let id = before.local[i].id
+            state.local = state.local.filter { item => item.id != id }
+        }
+        if !pull && change.remote is .Some(j) {
+            let id = before.remote[j].id
+            state.remote = state.remote.filter { item => item.id != id }
+        }
+        return
+    }
+    let event = if pull { before.remote[change.remote ?? 0].clone() }
+                else { before.local[change.local ?? 0].clone() }
+    event.visibility = change.visibility.clone()
+    if pull { put(mut state.local, event) } else { put(mut state.remote, event) }
+    state.bases = state.bases.filter { base => base.id != event.id }
+    state.bases.push(Base { id: event.id.clone(), event: .Some(event) })
+}
+
+fn sync_round(mut state: Snapshot, budget: u64) {
+    let before = state.clone()
+    let diff = compute(before)
+    let applied: u64 = 0
+    for change in diff.incoming {
+        if applied == budget { return }
+        apply_change(mut state, change, true, before)
+        applied = applied + 1
+    }
+    for change in diff.outgoing {
+        if applied == budget { return }
+        apply_change(mut state, change, false, before)
+        applied = applied + 1
+    }
+}
+
+@tag("tape")
+test "replicas settle after interrupted syncs and independent edits" (seed: u64, mut tape: std.Tape) {
+    let state = Snapshot { local: Vec.new(), remote: Vec.new(), bases: Vec.new() }
+    let steps = 1 + tape.pick(48)
+    for step in 0..steps {
+        if !tape.enter() { continue }
+        let event = example("series-${tape.pick(3)}")
+        event.recurring = tape.bool()
+        if !event.recurring { event.id.recurrence_id = .Some("20260102") }
+        event.cancelled = tape.pick(5) == 0
+        event.content = "$step ${event.cancelled}"
+        event.modified = .Some(Timestamp { seconds: step.to_i64(), nanos: 0 })
+        if tape.bool() { event.visibility = .Some("private") }
+        match tape.pick(6) {
+            0 => put(mut state.local, event),
+            1 => put(mut state.remote, event),
+            2 => { state.local = state.local.filter { item => item.id != event.id } },
+            3 => { state.remote = state.remote.filter { item => item.id != event.id } },
+            _ => sync_round(mut state, tape.pick(4))
+        }
+        tape.leave()
+    }
+    for i in 0..4 { sync_round(mut state, 32) }
+    let settled = compute(state)
+    assert settled.incoming.len() == 0
+    assert settled.outgoing.len() == 0
+}

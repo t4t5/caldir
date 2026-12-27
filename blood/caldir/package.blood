@@ -1,0 +1,7 @@
+Package {
+    name: "caldir"
+    version: "0.1.0"
+    entry: "caldir.main"
+    deps: [Dep { name: "rrule", caps: [] }, Dep { name: "icalendar", caps: [] }, Dep { name: "time", source: .Blood, caps: [.Fs] }]
+    caps: [.Stdio, .Env, .Fs, .Process]
+}

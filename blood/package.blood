@@ -1,7 +1,0 @@
-Package {
-    name: "caldir"
-    version: "0.1.0"
-    toolchain: "0.0.24"
-    entry: "caldir.main"
-    caps: [.Stdio, .Env, .Fs, .Process]
-}

@@ -1,0 +1,49 @@
+namespace rrule
+
+fn occurs(rule: str, start: str, target: str) -> bool fails { Invalid, std.Malformed } {
+    let day = std.time.parse_date(target)?
+    any_day(parse(rule)?, std.time.parse_date(start)?, day) { date => date == day }?
+}
+
+test "skips invalid month days without consuming count" {
+    assert occurs("FREQ=MONTHLY;COUNT=2", "2024-01-31", "2024-03-31")?
+    assert !occurs("FREQ=MONTHLY;COUNT=2", "2024-01-31", "2024-05-31")?
+    assert occurs("FREQ=YEARLY;COUNT=2", "2024-02-29", "2028-02-29")?
+}
+
+test "weekly intervals align to WKST and count selected weekdays" {
+    let rule = "FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,SU;WKST=SU;COUNT=3"
+    assert !occurs(rule, "1997-08-05", "1997-08-10")?
+    assert occurs(rule, "1997-08-05", "1997-08-17")?
+    assert occurs(rule, "1997-08-05", "1997-08-19")?
+    assert !occurs(rule, "1997-08-05", "1997-08-31")?
+}
+
+test "filters on last weekdays and negative month days" {
+    assert occurs("FREQ=MONTHLY;BYDAY=-1FR", "2026-01-01", "2026-02-27")?
+    assert !occurs("FREQ=MONTHLY;BYDAY=-1FR", "2026-01-01", "2026-02-20")?
+    assert occurs("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1", "2026-01-01", "2028-02-29")?
+}
+
+test "invalid or unsupported rules fail explicitly" {
+    for rule in ["FREQ=DAILY;INTERVAL=0", "FREQ=DAILY;BYHOUR=1", "FREQ=DAILY;COUNT=2;UNTIL=20260301",
+                 "FREQ=WEEKLY;BYDAY=1MO", "FREQ=MONTHLY;BYDAY=0FR", "FREQ=DAILY;COUNT=0"] {
+        let rejected = try {
+            let _ = parse(rule)?
+            false
+        } catch { Invalid { .. } => true }
+        assert rejected
+    }
+}
+
+test "UNTIL is inclusive and date-time cutoffs require an explicit clock" {
+    assert occurs("FREQ=DAILY;UNTIL=20260102", "2026-01-01", "2026-01-02")?
+    assert !occurs("FREQ=DAILY;UNTIL=20260102", "2026-01-01", "2026-01-03")?
+    for limit in ["20260229", "20260102T250000Z", "20260101T120000Z"] {
+        let rejected = try {
+            let _ = occurs("FREQ=DAILY;UNTIL=$limit", "2026-01-01", "2026-01-02")?
+            false
+        } catch { Invalid { .. } => true, _ => ? }
+        assert rejected
+    }
+}

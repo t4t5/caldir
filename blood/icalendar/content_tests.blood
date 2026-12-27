@@ -1,0 +1,107 @@
+namespace icalendar
+
+test "preserves nested components, parameters, order and repeated properties" {
+    let input = "begin:vcalendar\nVERSION:2.0\nBEGIN:VEVENT\nUID:fixture\nATTENDEE;CN=\"One:Two;Three\":mailto:one@example.test\nBEGIN:VALARM\nDESCRIPTION:Alarm\nEND:VALARM\nX-FLAG:one\nX-FLAG:two\nEND:VEVENT\nend:vcalendar\n"
+    let expected = std.text.replace(std.text.replace(std.text.replace(input,
+        "begin:vcalendar", "BEGIN:VCALENDAR"), "end:vcalendar", "END:VCALENDAR"), "\n", "\r\n")
+    let parsed = parse(input)?
+    assert serialize(parsed) == expected
+}
+
+test "reports the opening physical line of a folded malformed property" {
+    let rejected = try {
+        let _ = parse("BEGIN:VEVENT\r\nSUMMARY;CN=\"one\r\n two\r\nEND:VEVENT\r\n")?
+        false
+    } catch {
+        Invalid { line, .. } => line == 2,
+        _ => ?
+    }
+    assert rejected
+}
+
+test "rejects mismatched and unbalanced components" {
+    for input in ["BEGIN:VEVENT\nEND:VTODO\n", "END:VEVENT", "BEGIN:VEVENT\nUID:one", " UID:one"] {
+        let rejected = try {
+            let _ = parse(input)?
+            false
+        } catch {
+            Invalid { .. } => true,
+            _ => ?
+        }
+        assert rejected
+    }
+}
+
+test "folds on UTF-8 boundaries with continuation octets included" {
+    let value = std.text.repeat("é🌅", 40)
+    let parsed = parse("BEGIN:VEVENT\nSUMMARY:$value\nEND:VEVENT\n")?
+    let wire = serialize(parsed)
+    for line in std.text.split(wire, "\r\n") {
+        assert line.len() <= 75
+    }
+    assert serialize(parse(wire)?) == wire
+}
+
+@tag("tape")
+test "generated nested calendars round trip" (seed: u64, mut tape: std.Tape) {
+    let count = tape.pick(7) + 1
+    let body = std.text.Builder.new()
+    body.push_str("BEGIN:VCALENDAR\n")
+    for i in 0..count {
+        let text = std.text.repeat("aé🌅", tape.pick(80))
+        body.push_str("BEGIN:VEVENT\nUID:$i\nDESCRIPTION:$text\n")
+        if tape.pick(2) == 1 {
+            body.push_str("BEGIN:VALARM\nTRIGGER:-PT10M\nEND:VALARM\n")
+        }
+        body.push_str("END:VEVENT\n")
+    }
+    body.push_str("END:VCALENDAR\n")
+    let original = std.text.Builder.finish(move body)
+    let wire = serialize(parse(original)?)
+    let unfolded = std.text.replace(std.text.replace(wire, "\r\n ", ""), "\r\n", "\n")
+    assert unfolded == original
+}
+
+test "unfolds bytes before decoding a split UTF-8 character" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("BEGIN:VEVENT\r\nSUMMARY:")
+    bytes.push_byte(195)
+    bytes.push_str("\r\n ")
+    bytes.push_byte(169)
+    bytes.push_str("\r\nEND:VEVENT\r\n")
+    assert serialize(parse_bytes(bytes.view_of())?) == "BEGIN:VEVENT\r\nSUMMARY:é\r\nEND:VEVENT\r\n"
+}
+
+test "parameter lists preserve quoted separators and decode caret escapes" {
+    let params = parse_parameters(";cn=\"One:Two;Three,Four^'^^^n\";MEMBER=\"mailto:a\",\"mailto:b\"")?
+    assert params[0].name == "CN"
+    assert params[0].values[0] == "One:Two;Three,Four\"^\n"
+    assert params[1].values.len() == 2
+    assert params[1].values[1] == "mailto:b"
+}
+
+test "TEXT round trips escaped punctuation, literal backslashes and newlines" {
+    let text = "Lunch, picnic; 12:30 \\n\né"
+    assert decode_text(encode_text(text))? == text
+}
+
+@tag("tape")
+test "arbitrary bytes either fail parsing or round trip" (seed: u64, mut tape: std.Tape) {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("BEGIN:X-A\nX-TEST:")
+    let count = tape.pick(100)
+    for i in 0..count { bytes.push_byte(tape.pick(256).to_u8()) }
+    bytes.push_str("\nEND:X-A\n")
+    let first = parse_bytes(bytes.view_of()) catch {
+        Invalid { .. } => { return },
+        _ => ?
+    }
+    let wire = serialize(first)
+    assert serialize(parse(wire)?) == wire
+}
+
+test "duration preserves calendar days and elapsed seconds" {
+    assert parse_duration("P1DT1H2M3S")? == Duration { days: 1, seconds: 3723 }
+    assert parse_duration("-P2W")? == Duration { days: -14, seconds: 0 }
+    assert parse_duration("PT24H")? == Duration { days: 0, seconds: 86400 }
+}

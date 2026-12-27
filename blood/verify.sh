@@ -8,20 +8,26 @@ trap 'rm -rf -- "$scratch"' EXIT
 
 mkdir -p "$root/target" "$scratch/home" "$scratch/config" "$scratch/calendars"
 cp blood/fixtures/local.ics "$scratch/calendars/local.ics"
+bash blood/package.sh
 (
     cd blood
-    blood check
+    blood pkg fetch --frozen
+    blood check --frozen
+    blood lint
     blood test --engine vm
-    blood test --engine native
-    blood build -o "$root/target/caldir-blood"
-    blood build --release -o "$root/target/caldir-blood-release"
+    blood test --engine vm --tag tape --seeds 512
+    blood test --engine native --skip-tag tape
+    blood build caldir.main -o "$root/target/caldir-blood"
+    blood build caldir.main --release -o "$root/target/caldir-blood-release"
 )
 
 if [[ -n ${BLOOD_CC:-} ]]; then
     export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$BLOOD_CC"
 fi
 
+export CARGO_TARGET_DIR="$root/target"
 cargo test --locked -p caldir-core --lib -- diff::
+cargo build --release --locked --manifest-path blood/experiments/reference/Cargo.toml
 cargo build --locked -p caldir-core --example caldir-provider-blood-fixture --target-dir "$root/target"
 
 for bin in "$root/target/caldir-blood" "$root/target/caldir-blood-release"; do
@@ -46,6 +52,8 @@ for bin in "$root/target/caldir-blood" "$root/target/caldir-blood-release"; do
     test ! -s "$scratch/failure.out"
 done
 
+python3 blood/evaluate.py
+bash blood/campaign.sh
 cmp blood/fixtures/local.ics "$scratch/calendars/local.ics"
 test -z "$(find "$scratch/home" "$scratch/config" -mindepth 1 -print -quit)"
 echo "Blood tests, Rust parity and offline provider preview passed"

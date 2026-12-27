@@ -1,0 +1,95 @@
+namespace icalendar
+
+@derive(Eq, Show)
+pub struct Parameter {
+    name: str,
+    values: Vec<str>
+}
+
+// RFC 6868 and RFC 5545 TEXT escapes are separate alphabets.
+fn decode(value: str, parameter: bool) -> str fails { Invalid } {
+    let escape: u8 = if parameter { 94 } else { 92 }
+    let result = std.text.Builder.new()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < value.len() {
+        if value.byte(i) != escape {
+            i = i + 1
+            continue
+        }
+        result.push_str_range(value, start, i - start)
+        i = i + 1
+        if i == value.len() {
+            if !parameter { fail Invalid { line: 0, message: "Incomplete TEXT escape" } }
+            result.push_str("^")
+            start = i
+            break
+        }
+        match value.byte(i) {
+            110 | 78 => result.push_str("\n"),
+            94 if parameter => result.push_str("^"),
+            39 if parameter => result.push_str("\""),
+            44 if !parameter => result.push_str(","),
+            59 if !parameter => result.push_str(";"),
+            92 if !parameter => result.push_str("\\"),
+            _ if parameter => {
+                result.push_str("^")
+                start = i
+                continue
+            },
+            _ => fail Invalid { line: 0, message: "Invalid TEXT escape" }
+        }
+        i = i + 1
+        start = i
+    }
+    result.push_str_range(value, start, value.len() - start)
+    std.text.Builder.finish(move result)
+}
+
+pub fn decode_text(value: str) -> str fails { Invalid } {
+    decode(value, false)?
+}
+
+pub fn encode_text(text: str) -> str {
+    let lf = std.text.replace(std.text.replace(text, "\r\n", "\n"), "\r", "\n")
+    let escaped = std.text.replace(std.text.replace(lf, "\\", "\\\\"), "\n", "\\n")
+    std.text.replace(std.text.replace(escaped, ";", "\\;"), ",", "\\,")
+}
+
+pub fn parse_parameters(suffix: str) -> Vec<Parameter> fails { Invalid, std.Malformed } {
+    let result: Vec<Parameter> = Vec.new()
+    let bytes: [u8] = suffix
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] != 59 { fail Invalid { line: 0, message: "Expected parameter separator" } }
+        i = i + 1
+        let key = i
+        while i < bytes.len() && bytes[i] != 61 { i = i + 1 }
+        let name = std.text.from_utf8_slice(bytes[key..i])?
+        if !token(name) || i == bytes.len() {
+            fail Invalid { line: 0, message: "Invalid parameter name or missing equals" }
+        }
+        let values: Vec<str> = Vec.new()
+        loop {
+            i = i + 1
+            let quoted = i < bytes.len() && bytes[i] == 34
+            if quoted { i = i + 1 }
+            let first = i
+            while i < bytes.len() {
+                if bytes[i] == 34 || (!quoted && (bytes[i] == 44 || bytes[i] == 59 || bytes[i] == 58)) {
+                    break
+                }
+                i = i + 1
+            }
+            let value = std.text.from_utf8_slice(bytes[first..i])?
+            values.push(decode(value, true)?)
+            if quoted {
+                if i == bytes.len() { fail Invalid { line: 0, message: "Unclosed parameter quote" } }
+                i = i + 1
+            }
+            if i == bytes.len() || bytes[i] != 44 { break }
+        }
+        result.push(Parameter { name: std.text.ascii_upper_str(name), values })
+    }
+    result
+}

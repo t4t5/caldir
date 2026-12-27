@@ -1,0 +1,27 @@
+namespace caldir.measure
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    fails { std.sys.IoError, caldir.InvalidIcs, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    let bytes = std.sys.Stdio.read_all_bytes(16777216)?
+    if args.len() == 1 && args[0] == "files" {
+        let text = std.text.from_utf8_slice(bytes.view_of())?
+        let total: u64 = 0
+        for file in std.text.split(text, "\0") {
+            let data: [u8] = file
+            let events = caldir.parse_ics(data, .None, .None)?
+            total = total + events.len()
+        }
+        std.sys.Stdio.write_out("$total\n")?
+        return
+    }
+    let window: Option<caldir.Window> = if args.len() == 1 && args[0] == "window" {
+        .Some(caldir.Window { from: 1768003200, to: 1768089600 })
+    } else { .None }
+    let events = caldir.parse_ics(bytes.view_of(), .None, window)?
+    let count: u64 = 0
+    for item in events {
+        if item.event.in_window { count = count + 1 }
+    }
+    std.sys.Stdio.write_out("$count\n")?
+}

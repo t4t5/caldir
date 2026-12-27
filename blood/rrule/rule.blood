@@ -1,0 +1,184 @@
+namespace rrule
+
+@derive(Show)
+pub struct Invalid { reason: str }
+
+@derive(Copy)
+pub struct Weekday {
+    index: i64,
+    ordinal: i64
+}
+
+pub struct Rule {
+    frequency: str,
+    interval: i64 = 1,
+    count: Option<u64> = .None,
+    until: Option<str> = .None,
+    week_start: i64 = 0,
+    days: Vec<Weekday>,
+    months: Vec<i64>,
+    month_days: Vec<i64>
+}
+
+fn number(text: str, low: i64, high: i64) -> i64 fails { Invalid } {
+    let n = std.text.parse_i64(text) catch {
+        std.Malformed | std.Overflow => fail Invalid { reason: "Expected an integer" }
+    }
+    if n == 0 || n < low || n > high {
+        fail Invalid { reason: "Rule value out of range" }
+    }
+    n
+}
+
+fn day_index(text: str) -> i64 fails { Invalid } {
+    match text {
+        "MO" => 0, "TU" => 1, "WE" => 2, "TH" => 3,
+        "FR" => 4, "SA" => 5, "SU" => 6,
+        _ => fail Invalid { reason: "Unknown weekday" }
+    }
+}
+
+fn weekday(text: str) -> Weekday fails { Invalid } {
+    let bytes: [u8] = text
+    if bytes.len() < 2 || !std.bytes.is_ascii(bytes) {
+        fail Invalid { reason: "Invalid BYDAY" }
+    }
+    let split = bytes.len() - 2
+    let day = std.text.from_utf8_slice(bytes[split..bytes.len()]) ?? ""
+    let prefix = std.text.from_utf8_slice(bytes[0..split]) ?? ""
+    let ordinal: i64 = if prefix == "" { 0 } else { number(prefix, -5, 5)? }
+    Weekday { index: day_index(day)?, ordinal }
+}
+
+fn until_date(value: str) -> std.time.Date fails { Invalid } {
+    let bytes: [u8] = value
+    if !(value.len() == 8 || value.len() == 15 || value.len() == 16) || !std.bytes.is_ascii(bytes) {
+        fail Invalid { reason: "Invalid UNTIL" }
+    }
+    let iso = "${value[0..4]}-${value[4..6]}-${value[6..8]}"
+    if value.len() != 8 {
+        if value.byte(8) != 84 || (value.len() == 16 && value.byte(15) != 90) {
+            fail Invalid { reason: "Invalid UNTIL date-time" }
+        }
+        let _ = std.time.parse_rfc3339("${iso}T${value[9..11]}:${value[11..13]}:${value[13..15]}Z") catch {
+            std.Malformed => fail Invalid { reason: "Invalid UNTIL date-time" }
+        }
+    }
+    std.time.parse_date(iso) catch {
+        std.Malformed => fail Invalid { reason: "Invalid UNTIL date" }
+    }
+}
+
+pub fn parse(text: str) -> Rule fails { Invalid } {
+    let rule = Rule { frequency: "", days: Vec.new(), months: Vec.new(), month_days: Vec.new() }
+    let seen: Set<str> = Set.new()
+    for part in std.text.split(std.text.ascii_upper_str(text), ";") {
+        let pair = std.text.split_once(part, "=") catch {
+            std.NotFound => fail Invalid { reason: "Expected key=value" }
+        }
+        if pair.after == "" || seen.contains(pair.before) {
+            fail Invalid { reason: "Empty or duplicate rule part" }
+        }
+        seen.insert(pair.before.clone())
+        let value = pair.after
+        match pair.before {
+            "FREQ" => { rule.frequency = value.clone() },
+            "COUNT" => { rule.count = .Some(number(value, 1, 2147483647)?.to_u64()) },
+            "INTERVAL" => { rule.interval = number(value, 1, 1000)? },
+            "UNTIL" => {
+                let _ = until_date(value)?
+                rule.until = .Some(value.clone())
+            },
+            "WKST" => { rule.week_start = day_index(value)? },
+            "BYMONTH" => {
+                for m in std.text.split(value, ",") { rule.months.push(number(m, 1, 12)?) }
+            },
+            "BYMONTHDAY" => {
+                for d in std.text.split(value, ",") { rule.month_days.push(number(d, -31, 31)?) }
+            },
+            "BYDAY" => {
+                for d in std.text.split(value, ",") { rule.days.push(weekday(d)?) }
+            },
+            _ => fail Invalid { reason: "Unsupported rule part: ${pair.before}" }
+        }
+    }
+    if rule.count is .Some(_) && rule.until is .Some(_) {
+        fail Invalid { reason: "COUNT and UNTIL are mutually exclusive" }
+    }
+    match rule.frequency {
+        "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY" => {},
+        _ => fail Invalid { reason: "Unsupported frequency" }
+    }
+    if rule.frequency == "WEEKLY" && rule.month_days.len() > 0 {
+        fail Invalid { reason: "BYMONTHDAY cannot be weekly" }
+    }
+    for d in rule.days {
+        if d.ordinal != 0 && !(rule.frequency == "MONTHLY" || (rule.frequency == "YEARLY" && rule.months.len() > 0)) {
+            fail Invalid { reason: "Ordinal BYDAY requires a month" }
+        }
+    }
+    rule
+}
+
+fn weekday_index(day: i64) -> i64 { ((day + 3) % 7 + 7) % 7 }
+
+fn matches(rule: Rule, start: std.time.Date, first: i64, current: i64) -> bool {
+    let date = std.time.civil_from_days(current)
+    let years = date.year.to_i64() - start.year.to_i64()
+    let delta = current - first
+    let periods = match rule.frequency {
+        "DAILY" => delta,
+        "WEEKLY" => (delta + (weekday_index(first) + 7 - rule.week_start) % 7) / 7,
+        "MONTHLY" => years * 12 + date.month.to_i64() - start.month.to_i64(),
+        _ => years
+    }
+    if periods % rule.interval != 0 { return false }
+    if rule.months.len() > 0 && !rule.months.contains(date.month.to_i64()) { return false }
+    if rule.frequency == "YEARLY" && rule.months.len() == 0 && rule.days.len() == 0 &&
+        rule.month_days.len() == 0 && date.month != start.month { return false }
+    let day = date.day.to_i64()
+    let remaining = std.time.days_in_month(date.year, date.month).to_i64() - day
+    if rule.month_days.len() > 0 && !rule.month_days.contains(day) &&
+        !rule.month_days.contains(-remaining - 1) { return false }
+    if rule.days.len() > 0 {
+        for d in rule.days {
+            if d.index == weekday_index(current) &&
+                (d.ordinal == 0 || d.ordinal == (day - 1) / 7 + 1 || d.ordinal == -(remaining / 7) - 1) {
+                return true
+            }
+        }
+        return false
+    }
+    if rule.frequency == "WEEKLY" { return delta % 7 == 0 }
+    if rule.month_days.len() == 0 && (rule.frequency == "MONTHLY" || rule.frequency == "YEARLY") {
+        return date.day == start.day
+    }
+    true
+}
+
+/// Visit civil days in order. Resolve DATE-TIME limits in the caller's zone first.
+pub fn any_day(rule: Rule, start: std.time.Date, last: std.time.Date,
+               accept: std.time.Date -> bool from { accept }) -> bool fails { Invalid } {
+    let first = std.time.days_from_civil(start)
+    let end = std.time.days_from_civil(last)
+    if rule.interval < 1 { fail Invalid { reason: "Invalid interval" } }
+    if rule.until is .Some(value) {
+        if value.len() != 8 { fail Invalid { reason: "Resolve UNTIL date-time before searching" } }
+        let through = std.time.days_from_civil(until_date(value)?)
+        if through < end { end = through }
+    }
+    if end < first { return false }
+    if end - first > 220000 { fail Invalid { reason: "Search exceeds 220000 days" } }
+    let count: u64 = 0
+    let offset: i64 = 0
+    while offset <= end - first {
+        let current = first + offset
+        if matches(rule, start, first, current) {
+            count = count + 1
+            if accept(std.time.civil_from_days(current)) { return true }
+            if rule.count is .Some(limit) && count >= limit { break }
+        }
+        offset = offset + 1
+    }
+    false
+}

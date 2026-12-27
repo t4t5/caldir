@@ -6,7 +6,7 @@ pub struct Identity {
     recurrence_id: Option<str>
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 pub struct Timestamp {
     seconds: i64,
     nanos: u32
@@ -51,6 +51,7 @@ pub struct Diff {
     outgoing: Vec<Change>
 }
 
+@derive(Copy)
 enum Direction { Push, Pull, Unchanged }
 
 fn same(a: Event, b: Event) -> bool {

@@ -1,0 +1,4 @@
+Workspace {
+    members: ["caldir", "icalendar", "rrule"]
+    toolchain: "0.0.24"
+}

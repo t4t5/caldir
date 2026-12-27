@@ -1,0 +1,247 @@
+namespace caldir
+
+pub struct InvalidIcs { message: str }
+
+@derive(std.Json)
+pub struct ListedEvent {
+    event: Event,
+    summary: str,
+    start: str
+}
+
+fn timestamp(time: std.time.Timestamp) -> Timestamp {
+    let fraction = time.ns % 1000000000
+    let seconds = time.ns / 1000000000
+    if fraction < 0 {
+        Timestamp { seconds: seconds - 1, nanos: (fraction + 1000000000).to_u32() }
+    } else {
+        Timestamp { seconds, nanos: fraction.to_u32() }
+    }
+}
+
+fn utc_timestamp(value: str) -> Timestamp fails { InvalidIcs, std.Malformed } {
+    let bytes: [u8] = value
+    if bytes.len() != 16 || bytes[8] != 84 || bytes[15] != 90 {
+        fail InvalidIcs { message: "Expected a UTC date-time" }
+    }
+    let year = std.text.from_utf8_slice(bytes[0..4])?
+    if year < "1700" || year > "2200" { fail InvalidIcs { message: "Date outside supported range" } }
+    let month = std.text.from_utf8_slice(bytes[4..6])?
+    let day = std.text.from_utf8_slice(bytes[6..8])?
+    let hour = std.text.from_utf8_slice(bytes[9..11])?
+    let minute = std.text.from_utf8_slice(bytes[11..13])?
+    let second = std.text.from_utf8_slice(bytes[13..15])?
+    timestamp(std.time.parse_rfc3339("$year-$month-${day}T$hour:$minute:${second}Z")?)
+}
+
+fn text_value(input: str) -> str fails { InvalidIcs } {
+    icalendar.decode_text(input) catch {
+        icalendar.Invalid { message, .. } => fail InvalidIcs { message }
+    }
+}
+
+fn project_event(component: icalendar.Component, mtime: Option<Timestamp>,
+                 zones: Map<str, time.TimeZone>, window: Option<Window>) -> ListedEvent
+    fails { InvalidIcs, std.Malformed, std.Overflow } {
+    let fields: Vec<str> = Vec.new()
+    let attendees: u64 = 0
+    let uid = ""
+    let start = ""
+    let summary = ""
+    let rid: Option<str> = .None
+    let visibility: Option<str> = .None
+    let modified: Option<Timestamp> = .None
+    let sequence: i32 = 0
+    let cancelled = false
+    let schedule = Schedule { added: Vec.new(), removed: Set.new() }
+    let seen: Set<str> = Set.new()
+
+    for entry in component.entries {
+        match entry {
+            .Property(prop) => {
+                let name = prop.name
+                let value = prop.value
+                if name is "UID" | "DTSTART" | "DTEND" | "DURATION" | "RECURRENCE-ID" | "CLASS" | "RRULE" | "STATUS" | "SEQUENCE" | "LAST-MODIFIED" {
+                    if seen.contains(name) { fail InvalidIcs { message: "Duplicate $name" } }
+                    seen.insert(name.clone())
+                }
+                match name {
+                    "UID" => { uid = text_value(value)?; continue },
+                    "DTSTART" => {
+                        start = value.clone()
+                        let date = date_value(value, prop.parameters, zones)?
+                        fields.push("DTSTART:${date.kind}:$value")
+                        schedule.start = .Some(date)
+                        continue
+                    },
+                    "DTEND" => {
+                        schedule.end = .Some(date_value(value, prop.parameters, zones)?)
+                        continue
+                    },
+                    "DURATION" => {
+                        let duration = icalendar.parse_duration(value) catch {
+                            icalendar.Invalid { message, .. } => fail InvalidIcs { message }
+                        }
+                        schedule.duration = .Some(duration)
+                        continue
+                    },
+                    "SUMMARY" | "DESCRIPTION" | "LOCATION" => {
+                        let decoded = text_value(value)?
+                        if name == "SUMMARY" { summary = decoded.clone() }
+                        if decoded != "" { fields.push("$name:${icalendar.encode_text(decoded)}") }
+                        continue
+                    },
+                    "ATTENDEE" => {
+                        fields.push("ATTENDEE:$attendees:${participant(prop)?}")
+                        attendees = attendees + 1
+                        continue
+                    },
+                    "ORGANIZER" => {
+                        fields.push("ORGANIZER:${participant(prop)?}")
+                        continue
+                    },
+                    "ATTACH" => {
+                        let params = parameters(prop.parameters)?
+                        let binary = false
+                        for param in params {
+                            if (param.name == "VALUE" && std.text.eq_ignore_ascii_case(param.values[0], "BINARY")) ||
+                                (param.name == "ENCODING" && std.text.eq_ignore_ascii_case(param.values[0], "BASE64")) {
+                                binary = true
+                            }
+                        }
+                        if !binary { fields.push("ATTACH:$value") }
+                        continue
+                    },
+                    "RECURRENCE-ID" => {
+                        let date = date_value(value, prop.parameters, zones)?
+                        rid = .Some(date.key)
+                        continue
+                    },
+                    "CLASS" => {
+                        let class = std.text.ascii_lower_str(value)
+                        if !(class is "public" | "private" | "confidential") {
+                            fail InvalidIcs { message: "Unsupported CLASS" }
+                        }
+                        visibility = .Some(class)
+                        continue
+                    },
+                    "LAST-MODIFIED" => {
+                        modified = .Some(utc_timestamp(value)?)
+                        continue
+                    },
+                    "SEQUENCE" => {
+                        sequence = std.num.parse_i32(value)?
+                        continue
+                    },
+                    "DTSTAMP" | "CREATED" => { continue },
+                    "STATUS" => {
+                        if std.text.eq_ignore_ascii_case(value, "CONFIRMED") { continue }
+                        cancelled = std.text.eq_ignore_ascii_case(value, "CANCELLED")
+                    },
+                    "TRANSP" if std.text.eq_ignore_ascii_case(value, "OPAQUE") => { continue },
+                    "RRULE" => {
+                        let rule = rrule.parse(value) catch {
+                            rrule.Invalid { reason } => fail InvalidIcs { message: reason }
+                        }
+                        schedule.rule = .Some(rule)
+                    },
+                    "RDATE" | "EXDATE" => {
+                        for item in std.text.split(value, ",") {
+                            let date = date_value(item, prop.parameters, zones)?
+                            if name == "RDATE" {
+                                schedule.added.push(date.clone())
+                            } else {
+                                schedule.removed.insert(date.instant)
+                            }
+                            fields.push("$name${prop.parameters}:$item")
+                        }
+                        continue
+                    },
+                    "URL" | "TRANSP" => {},
+                    _ if name.starts_with("X-") => {},
+                    _ => { continue }
+                }
+                fields.push("$name:$value")
+            },
+            .Component(child) => {
+                if reminder(child)? is .Some(minutes) { fields.push("VALARM:$minutes") }
+            }
+        }
+    }
+    if uid == "" || start == "" {
+        fail InvalidIcs { message: "VEVENT requires UID and DTSTART" }
+    }
+    let span = event_span(schedule)?
+    if schedule.end is .Some(_) || schedule.duration is .Some(_) {
+        let .Some(first) = schedule.start else { fail InvalidIcs { message: "Missing DTSTART" } }
+        let kind = if schedule.end is .Some(end) { end.kind.clone() } else { first.kind.clone() }
+        fields.push("DTEND:$kind:$span")
+    }
+    fields.sort()
+    let event = Event {
+        id: Identity { uid, recurrence_id: rid },
+        content: std.text.join(fields, "\n"),
+        visibility,
+        cancelled,
+        recurring: schedule.rule is .Some(_),
+        in_window: match window {
+            .Some(bounds) => in_window(schedule, span, bounds)?,
+            .None => true
+        },
+        modified: match mtime {
+            .Some(t) => .Some(t),
+            .None => modified
+        },
+        sequence
+    }
+    ListedEvent { event, summary, start }
+}
+
+fn calendar(bytes: [u8]) -> icalendar.Component fails { InvalidIcs, std.Malformed } {
+    let roots = icalendar.parse_bytes(bytes) catch {
+        icalendar.Invalid { line, message } => fail InvalidIcs { message: "Line $line: $message" },
+        _ => ?
+    }
+    if roots.len() != 1 || roots[0].name != "VCALENDAR" {
+        fail InvalidIcs { message: "Expected one VCALENDAR" }
+    }
+    roots[0].clone()
+}
+
+fn project(root: icalendar.Component, mtime: Option<Timestamp>, zones: Map<str, time.TimeZone>,
+           window: Option<Window>) -> Vec<ListedEvent> fails { InvalidIcs, std.Malformed, std.Overflow } {
+    let events: Vec<ListedEvent> = Vec.new()
+    for entry in root.entries {
+        if entry is .Component(child) && child.name == "VEVENT" {
+            events.push(project_event(child, mtime, zones, window)?)
+        }
+    }
+    events
+}
+
+fn parse_ics(bytes: [u8], mtime: Option<Timestamp>, window: Option<Window>) -> Vec<ListedEvent>
+    needs { std.sys.Fs } fails { InvalidIcs, std.Malformed, std.Overflow } {
+    let local: Option<str> = match window { .Some(bounds) => bounds.local_zone.clone(), .None => .None }
+    parse_in_zone(bytes, mtime, window, local)?
+}
+
+fn parse_in_zone(bytes: [u8], mtime: Option<Timestamp>, window: Option<Window>, local_zone: Option<str>) -> Vec<ListedEvent>
+    needs { std.sys.Fs } fails { InvalidIcs, std.Malformed, std.Overflow } {
+    let root = calendar(bytes)?
+    let zones: Map<str, time.TimeZone> = Map.new()
+    if local_zone is .Some(local) {
+        zones.insert("", load_zone(local)?)
+    }
+    for entry in root.entries {
+        if entry is .Component(child) && child.name == "VEVENT" {
+            for item in child.entries {
+                if item is .Property(prop) && prop.parameters != "" {
+                    if tzid(prop.parameters)? is .Some(name) && !zones.contains(name) {
+                        zones.insert(name.clone(), load_zone(name)?)
+                    }
+                }
+            }
+        }
+    }
+    project(root, mtime, zones, window)?
+}

@@ -1,5 +1,10 @@
-{ pkgs ? import <nixpkgs> { } }:
+{ pkgs ? import <nixpkgs> { }, cross ? false }:
 let
+  sysroot = pkgs.runCommand "blood-musl-sysroot" { } ''
+    mkdir -p $out/usr/lib
+    ln -s ${pkgs.musl.out}/lib $out/usr/lib/x86_64-linux-musl
+    ln -s ${pkgs.pkgsCross.aarch64-multiplatform-musl.musl.out}/lib $out/usr/lib/aarch64-linux-musl
+  '';
   blood = pkgs.stdenv.mkDerivation rec {
     pname = "blood";
     version = "0.0.24";
@@ -11,6 +16,8 @@ let
     dontStrip = true;
     installPhase = ''
       mkdir -p $out/bin
+      mkdir -p $out/share/blood
+      cp LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt $out/share/blood/
       cp -r blood blood-dev std-store $out/bin/
       for binary in $out/bin/blood{,-dev}; do
         patchelf --set-interpreter "$(cat $NIX_CC/nix-support/dynamic-linker)" "$binary"
@@ -19,6 +26,10 @@ let
   };
 in
 pkgs.mkShell {
-  packages = [ blood pkgs.clang ];
+  packages = [ blood pkgs.clang pkgs.git pkgs.jq pkgs.python3 pkgs.time ]
+    ++ pkgs.lib.optionals cross [ pkgs.zig pkgs.qemu-user ];
+  BLOOD_MUSL_SYSROOT = if cross then sysroot else "";
+  BLOOD_NOTICES = "${blood}/share/blood";
+  MUSL_COPYRIGHT = if cross then "${pkgs.zig}/lib/zig/libc/musl/COPYRIGHT" else "";
   BLOOD_CC = "${pkgs.clang}/bin/clang";
 }

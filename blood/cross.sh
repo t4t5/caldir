@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+: "${BLOOD_MUSL_SYSROOT:?use nix-shell blood/shell.nix --arg cross true}"
+dist=$PWD/../target/blood-dist
+mkdir -p "$dist"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+blood pkg fetch --frozen
+blood build caldir.main --release -o "$work/native"
+export BLOOD_CLANG="$BLOOD_CC"
+export BLOOD_CC="$PWD/experiments/cross-cc.sh"
+"$work/native" list fixtures/complex.ics > "$work/expected"
+python3 -B -c 'import evaluate, json; print(json.dumps([*evaluate.golden(), *evaluate.local_day("Europe/Stockholm")]))' > "$work/request"
+"$work/native" raw-diff < "$work/request" > "$work/diffs"
+archives=()
+for arch in x86_64 aarch64; do
+    triple=$arch-unknown-linux-musl
+    name=caldir-blood-0.1.0-$triple
+    dir=$work/$name
+    mkdir -p "$dir"
+    blood build caldir.main --release --target "$triple" -o "$dir/caldir-blood"
+    cp ../LICENSE "$dir/"
+    cp -R fixtures "$dir/"
+    mkdir "$dir/blood-notices"
+    cp "$BLOOD_NOTICES"/* "$dir/blood-notices/"
+    cp "$MUSL_COPYRIGHT" "$dir/MUSL-COPYRIGHT"
+    cat > "$dir/README.md" <<'README'
+# Caldir Blood offline evaluation
+
+This read-only preview requires Linux and system IANA zoneinfo. Use only with fixtures. It does not sync real calendars. The optional preview command needs the separate Rust test provider from the Caldir worktree.
+
+```sh
+./caldir-blood list fixtures/complex.ics
+./caldir-blood roundtrip < fixtures/local.ics
+```
+README
+    runner=()
+    if [[ $arch == aarch64 ]]; then runner=(qemu-aarch64); fi
+    "${runner[@]}" "$dir/caldir-blood" list fixtures/complex.ics | cmp "$work/expected" -
+    "${runner[@]}" "$dir/caldir-blood" raw-diff < "$work/request" | cmp "$work/diffs" -
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$work" -cf - "$name" |
+        gzip -n > "$dist/$name.tar.gz"
+    archives+=("$name.tar.gz")
+done
+(
+    cd "$dist"
+    sha256sum "${archives[@]}" > LINUX-SHA256SUMS
+    sha256sum -c LINUX-SHA256SUMS
+)

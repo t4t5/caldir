@@ -1,0 +1,75 @@
+namespace caldir
+
+@derive(std.Json)
+struct FileEvent {
+    ics: str,
+    modified: Timestamp
+}
+
+@derive(std.Json)
+struct RawSnapshot {
+    local: Vec<FileEvent>,
+    remote: Vec<str>,
+    known: Vec<Identity>,
+    bases: Vec<str>,
+    window: Window
+}
+
+fn single(ics: str, modified: Option<Timestamp>, bounds: Window) -> Event
+    needs { std.sys.Fs } fails { InvalidIcs, std.Malformed, std.Overflow } {
+    let bytes: [u8] = ics
+    let window: Option<Window> = if modified is .Some(_) { .Some(bounds.clone()) } else { .None }
+    let items = parse_in_zone(bytes, modified, window, bounds.local_zone)?
+    if items.len() != 1 { fail InvalidIcs { message: "Expected one event per file" } }
+    items[0].event.clone()
+}
+
+fn known_id(id: Identity) -> Identity needs { std.sys.Fs } fails { InvalidIcs, std.Malformed } {
+    if id.uid == "" { fail InvalidIcs { message: "Empty known UID" } }
+    let .Some(text) = id.recurrence_id else { return id.clone() }
+    let zones: Map<str, time.TimeZone> = Map.new()
+    let value = if text.starts_with("TZID=") {
+        let pair = std.text.split_once(text, ":") catch {
+            std.NotFound => fail InvalidIcs { message: "Invalid stored recurrence ID" }
+        }
+        let suffix = ";${pair.before}"
+        let .Some(name) = tzid(suffix)? else { fail InvalidIcs { message: "Missing TZID" } }
+        zones.insert(name.clone(), load_zone(name)?)
+        date_value(pair.after, suffix, zones)?
+    } else { date_value(text, "", zones)? }
+    Identity { uid: id.uid.clone(), recurrence_id: .Some(value.key) }
+}
+
+fn raw_diff(raw: RawSnapshot) -> Diff
+    needs { std.sys.Fs } fails { InvalidIcs, std.Malformed, std.Overflow } {
+    if raw.window.from >= raw.window.to || raw.window.from < -8520336000 || raw.window.to > 7289654400 {
+        fail InvalidIcs { message: "Invalid window" }
+    }
+    let snapshot = Snapshot { local: Vec.new(), remote: Vec.new(), bases: Vec.new() }
+    let local_ids: Set<Identity> = Set.new()
+    let remote_ids: Set<Identity> = Set.new()
+    for file in raw.local {
+        if file.modified.nanos >= 1000000000 { fail InvalidIcs { message: "Invalid mtime" } }
+        let event = single(file.ics, .Some(file.modified), raw.window)?
+        if local_ids.contains(event.id) { fail InvalidIcs { message: "Duplicate local identity" } }
+        local_ids.insert(event.id.clone())
+        snapshot.local.push(event)
+    }
+    for ics in raw.remote {
+        let event = single(ics, .None, raw.window)?
+        if remote_ids.contains(event.id) { fail InvalidIcs { message: "Duplicate remote identity" } }
+        remote_ids.insert(event.id.clone())
+        snapshot.remote.push(event)
+    }
+    for id in raw.known {
+        snapshot.bases.push(Base { id: known_id(id)?, event: .None })
+    }
+    let base_ids: Set<Identity> = Set.new()
+    for ics in raw.bases {
+        let event = single(ics, .None, raw.window)?
+        if base_ids.contains(event.id) { fail InvalidIcs { message: "Duplicate base identity" } }
+        base_ids.insert(event.id.clone())
+        snapshot.bases.push(Base { id: event.id.clone(), event: .Some(event) })
+    }
+    compute(snapshot)
+}

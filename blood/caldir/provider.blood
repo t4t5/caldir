@@ -2,8 +2,15 @@ namespace caldir
 
 pub struct ProviderError { message: str }
 
+@derive(std.Json)
+struct Response {
+    status: str,
+    data: Option<Vec<str>>,
+    error: Option<str>
+}
+
 pub fn fixture_events() -> Vec<ListedEvent>
-    needs { std.sys.Process }
+    needs { std.sys.Process, std.sys.Fs }
     fails { std.sys.IoError, std.json.Bad, ProviderError, InvalidIcs, std.Malformed, std.Overflow } {
     let request = "{\"command\":\"list_events\",\"params\":{\"from\":\"1970-01-01T00:00:00Z\",\"to\":\"2100-01-01T00:00:00Z\"}}\n"
     let cmd = std.sys.command("caldir-provider-blood-fixture")
@@ -19,15 +26,17 @@ pub fn fixture_events() -> Vec<ListedEvent>
     if output.status != std.sys.Exit.Code(0) {
         fail ProviderError { message: "Provider exited with ${output.status}: ${output.stderr}" }
     }
-    let response_bytes = std.bytes.of_str(output.stdout)
-    let response = std.json.Cursor.new(response_bytes.view_of())
-    if response.field("status")?.as_str()? != "success" {
-        fail ProviderError { message: response.str_or("error", "Unknown provider error")? }
+    let response: Response = std.json.decode(output.stdout)?
+    if response.status != "success" || response.error is .Some(_) {
+        fail ProviderError { message: response.error ?? "Unknown provider error" }
     }
-    let payload: Vec<str> = response.field("data")?.decode()?
+    let .Some(payload) = response.data else {
+        fail ProviderError { message: "Missing provider data" }
+    }
     let events: Vec<ListedEvent> = Vec.new()
     for ics in payload {
-        let parsed = parse_ics(ics, .None)?
+        let bytes = std.bytes.of_str(ics)
+        let parsed = parse_ics(bytes.view_of(), .None, .None)?
         if parsed.len() != 1 {
             fail ProviderError { message: "Expected one VEVENT per RPC item" }
         }

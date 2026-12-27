@@ -1,0 +1,143 @@
+namespace caldir
+
+@derive(std.Json)
+pub struct Window { from: i64, to: i64, local_zone: Option<str> = .None }
+
+struct DateValue {
+    date: std.time.Date,
+    wall: i64,
+    instant: i64,
+    key: str,
+    kind: str,
+    zone: Option<time.TimeZone>
+}
+
+fn offset(zone: Option<time.TimeZone>, wall: i64) -> i64 {
+    let .Some(tz) = zone else { return 0 }
+    let info = match tz.resolve_local(wall) {
+        .Unique(value) => value,
+        .Ambiguous { earlier, .. } => earlier,
+        .Gap { before, .. } => before
+    }
+    info.offset_secs.to_i64()
+}
+
+fn tzid(suffix: str) -> Option<str> fails { InvalidIcs, std.Malformed } {
+    let name: Option<str> = .None
+    for param in parameters(suffix)? {
+        if param.name == "TZID" {
+            if name is .Some(_) || param.values.len() != 1 || !time.is_valid_zone_name(param.values[0]) {
+                fail InvalidIcs { message: "Invalid TZID" }
+            }
+            name = .Some(param.values[0].clone())
+        }
+    }
+    name
+}
+
+fn load_zone(name: str) -> time.TimeZone needs { std.sys.Fs } fails { InvalidIcs } {
+    let nixos = std.sys.Fs.exists("/etc/zoneinfo") ?? false
+    if nixos {
+        return time.load_from_dir("/etc/zoneinfo", name) catch {
+            time.TzError { .. } | std.sys.IoError { .. } => fail InvalidIcs { message: "Cannot load TZID $name" }
+        }
+    }
+    time.load_system(name) catch {
+        time.TzError { .. } | std.sys.IoError { .. } => fail InvalidIcs { message: "Cannot load TZID $name" }
+    }
+}
+
+fn date_value(value: str, suffix: str, zones: Map<str, time.TimeZone>) -> DateValue
+    fails { InvalidIcs, std.Malformed } {
+    let zone_name = tzid(suffix)?
+    let all_day = value.len() == 8
+    let floating = value.len() == 15
+    let zone: Option<time.TimeZone> = .None
+    if zone_name is .Some(name) {
+        if !floating { fail InvalidIcs { message: "TZID requires a local DATE-TIME" } }
+        zone = zones.get_cloned(name)
+        if zone is .None { fail InvalidIcs { message: "Unknown TZID $name" } }
+    } else if all_day || floating {
+        zone = zones.get_cloned("")
+    }
+    let utc = if all_day { "${value}T000000Z" } else if floating { "${value}Z" } else { value.clone() }
+    let wall = utc_timestamp(utc)?.seconds
+    let date = std.time.civil_from_days((wall - ((wall % 86400 + 86400) % 86400)) / 86400)
+    let instant = wall - offset(zone, wall)
+    let key = if zone_name is .Some(_) {
+        let iso = std.time.format_rfc3339(std.time.Timestamp { ns: instant * 1000000000 })
+        std.text.replace(std.text.replace(iso, "-", ""), ":", "")
+    } else { value.clone() }
+    let kind = if zone_name is .Some(name) { "TZID=$name" }
+               else if all_day { "DATE" } else if floating { "FLOAT" } else { "UTC" }
+    DateValue { date, wall, instant, key, kind, zone: zone }
+}
+
+fn overlaps(start: i64, span: i64, window: Window) -> bool {
+    start < window.to && (start >= window.from || start + span > window.from)
+}
+
+struct Schedule {
+    start: Option<DateValue> = .None,
+    end: Option<DateValue> = .None,
+    duration: Option<icalendar.Duration> = .None,
+    rule: Option<rrule.Rule> = .None,
+    added: Vec<DateValue>,
+    removed: Set<i64>
+}
+
+fn event_span(schedule: Schedule) -> i64 fails { InvalidIcs } {
+    let .Some(start) = schedule.start else { fail InvalidIcs { message: "Missing DTSTART" } }
+    let span: i64 = match schedule.end {
+        .Some(end) => end.instant - start.instant,
+        .None => if start.key.len() == 8 { start.wall + 86400 - offset(start.zone, start.wall + 86400) - start.instant } else { 0 }
+    }
+    if schedule.duration is .Some(duration) {
+        if schedule.end is .Some(_) || duration.days < 0 || duration.seconds < 0 ||
+            (start.key.len() == 8 && duration.seconds != 0) {
+            fail InvalidIcs { message: "Invalid VEVENT duration" }
+        }
+        let wall_end = start.wall + duration.days * 86400
+        span = wall_end - offset(start.zone, wall_end) + duration.seconds - start.instant
+    }
+    if span < 0 { fail InvalidIcs { message: "DTEND before DTSTART" } }
+    span
+}
+
+fn occurrence_span(schedule: Schedule, start: DateValue, wall: i64, span: i64) -> i64 {
+    if start.key.len() != 8 { return span }
+    let days = if schedule.end is .Some(end) {
+        (end.wall - start.wall) / 86400
+    } else if schedule.duration is .Some(duration) { duration.days } else { 1 }
+    let end_wall = wall + days * 86400
+    end_wall - offset(start.zone, end_wall) - (wall - offset(start.zone, wall))
+}
+
+fn in_window(schedule: Schedule, span: i64, window: Window) -> bool fails { InvalidIcs, std.Malformed } {
+    let .Some(start) = schedule.start else { fail InvalidIcs { message: "Missing DTSTART" } }
+    let .Some(parsed) = schedule.rule else { return overlaps(start.instant, span, window) }
+    let rule = parsed.clone()
+    for date in schedule.added {
+        let length = occurrence_span(schedule, start, date.wall, span)
+        if !schedule.removed.contains(date.instant) && overlaps(date.instant, length, window) { return true }
+    }
+    let limit = window.to - 1
+    if rule.until is .Some(value) && value.len() != 8 {
+        let until = date_value(value, "", Map.new())?
+        let inclusive = if value.len() == 15 {
+            until.wall - offset(start.zone, until.wall)
+        } else { until.instant }
+        if inclusive < limit { limit = inclusive }
+        rule.until = .None
+    }
+    let last = std.time.civil_from_days(limit / 86400 + 2)
+    let clock = start.wall - std.time.days_from_civil(start.date) * 86400
+    rrule.any_day(rule, start.date, last) { date =>
+        let wall = std.time.days_from_civil(date) * 86400 + clock
+        let instant = wall - offset(start.zone, wall)
+        instant <= limit && !schedule.removed.contains(instant) &&
+            overlaps(instant, occurrence_span(schedule, start, wall, span), window)
+    } catch {
+        rrule.Invalid { reason } => fail InvalidIcs { message: reason }
+    }
+}

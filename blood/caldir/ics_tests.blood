@@ -2,7 +2,7 @@ namespace caldir
 
 test "folded lines and quoted property parameters" {
     let text = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:abc\r\nDTSTART;VALUE=DATE:20260101\r\nSUMMARY:Two \r\n\tlines\r\nATTENDEE;CN=\"One:Two\":mailto:one@example.test\r\nCLASS:PRIVATE\r\nLAST-MODIFIED:20260101T000000Z\r\nSEQUENCE:3\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-    let events = parse_ics(text, .None)?
+    let events = project(calendar(std.bytes.of_str(text).view_of())?, .None, Map.new(), .None)?
     assert events.len() == 1
     assert events[0].summary == "Two lines"
     assert events[0].start == "20260101"
@@ -14,7 +14,7 @@ test "folded lines and quoted property parameters" {
 
 test "rejects an unfinished calendar" {
     let rejected = try {
-        let _ = parse_ics("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:abc\n", .None)?
+        let _ = project(calendar(std.bytes.of_str("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:abc\n").view_of())?, .None, Map.new(), .None)?
         false
     } catch {
         InvalidIcs { .. } => true,

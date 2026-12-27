@@ -1,0 +1,196 @@
+namespace icalendar
+
+@derive(Eq, Show)
+pub struct Property {
+    name: str,
+    parameters: str,
+    value: str
+}
+
+pub enum Entry {
+    Property(Property),
+    Component(Component)
+}
+
+pub struct Component {
+    name: str,
+    entries: Vec<Entry>
+}
+
+@derive(Show)
+pub struct Invalid {
+    line: u64,
+    message: str
+}
+
+fn token(s: str) -> bool {
+    if s.len() == 0 { return false }
+    for i in 0..s.len() {
+        let byte = s.byte(i)
+        if !std.text.is_ascii_alnum(byte) && byte != 45 { return false }
+    }
+    true
+}
+
+fn content_line(line: str, number: u64) -> Property fails { Invalid, std.Malformed } {
+    let quoted = false
+    let separator = line.len()
+    let parameter = line.len()
+    for i in 0..line.len() {
+        match line.byte(i) {
+            34 => { quoted = !quoted },
+            59 if !quoted && parameter == line.len() => { parameter = i },
+            58 if !quoted => {
+                separator = i
+                break
+            },
+            _ => {}
+        }
+    }
+    if separator == line.len() {
+        fail Invalid { line: number, message: "Missing unquoted colon" }
+    }
+    let bytes = std.bytes.of_str(line)
+    let end = if parameter < separator { parameter } else { separator }
+    let name = std.text.from_utf8_slice(bytes[0..end])?
+    if !token(name) {
+        fail Invalid { line: number, message: "Invalid property name" }
+    }
+    let parameters = std.text.from_utf8_slice(bytes[end..separator])?
+    if parameters != "" {
+        let _ = parse_parameters(parameters) catch {
+            Invalid { message, .. } => fail Invalid { line: number, message },
+            _ => ?
+        }
+    }
+    Property {
+        name: std.text.ascii_upper_str(name),
+        parameters,
+        value: std.text.from_utf8_slice(bytes[separator + 1..bytes.len()])?
+    }
+}
+
+struct Line { number: u64, value: str }
+
+fn finish_line(buffer: std.bytes.Bytes, number: u64) -> Line fails { Invalid } {
+    let value = std.text.from_utf8_slice(buffer.view_of()) catch {
+        std.Malformed => fail Invalid { line: number, message: "Invalid UTF-8 after unfolding" }
+    }
+    Line { number, value }
+}
+
+fn unfold(bytes: [u8]) -> Vec<Line> fails { Invalid } {
+    let lines: Vec<Line> = Vec.new()
+    let current = std.bytes.Bytes.new()
+    let start_line: u64 = 0
+    let number: u64 = 0
+    let offset: u64 = 0
+    while offset < bytes.len() {
+        number = number + 1
+        let start = offset
+        let end = std.bytes.next_line(bytes, mut offset)
+        if end == start {
+            fail Invalid { line: number, message: "Empty content line" }
+        }
+        for j in start..end {
+            let byte = bytes[j]
+            if (byte < 32 && byte != 9) || byte == 127 {
+                fail Invalid { line: number, message: "Invalid control character" }
+            }
+        }
+        if bytes[start] == 32 || bytes[start] == 9 {
+            if start_line == 0 {
+                fail Invalid { line: number, message: "Continuation without a preceding line" }
+            }
+            current.push_bytes(bytes[start + 1..end])
+        } else {
+            if start_line != 0 { lines.push(finish_line(current, start_line)?) }
+            current.clear()
+            current.push_bytes(bytes[start..end])
+            start_line = number
+        }
+    }
+    if start_line != 0 { lines.push(finish_line(current, start_line)?) }
+    lines
+}
+
+pub fn parse(text: str) -> Vec<Component> fails { Invalid, std.Malformed } {
+    let bytes = std.bytes.of_str(text)
+    parse_bytes(bytes.view_of())?
+}
+
+pub fn parse_bytes(bytes: [u8]) -> Vec<Component> fails { Invalid, std.Malformed } {
+    let roots: Vec<Component> = Vec.new()
+    if bytes.len() == 0 { fail Invalid { line: 0, message: "Empty input" } }
+    let stack: Vec<Component> = Vec.new()
+    for line in unfold(bytes)? {
+        let field = content_line(line.value, line.number)?
+        if field.name == "BEGIN" || field.name == "END" {
+            if field.parameters != "" || !token(field.value) {
+                fail Invalid { line: line.number, message: "Invalid component delimiter" }
+            }
+            let name = std.text.ascii_upper_str(field.value)
+            if field.name == "BEGIN" {
+                if stack.len() == 64 {
+                    fail Invalid { line: line.number, message: "Component nesting exceeds 64 levels" }
+                }
+                stack.push(Component { name, entries: Vec.new() })
+                continue
+            }
+            let closed = stack.pop() catch {
+                std.NotFound => fail Invalid { line: line.number, message: "END without BEGIN" }
+            }
+            if closed.name != name {
+                fail Invalid { line: line.number, message: "Mismatched component END" }
+            }
+            if stack.len() == 0 {
+                roots.push(closed)
+            } else {
+                stack[stack.len() - 1].entries.push(Entry.Component(closed))
+            }
+        } else {
+            if stack.len() == 0 {
+                fail Invalid { line: line.number, message: "Property outside a component" }
+            }
+            stack[stack.len() - 1].entries.push(Entry.Property(field))
+        }
+    }
+    if stack.len() != 0 {
+        fail Invalid { line: 0, message: "Unclosed component at end of input" }
+    }
+    roots
+}
+
+fn write_line(mut out: std.text.Builder, line: str) {
+    let offset: u64 = 0
+    let width: u64 = 75
+    while offset < line.len() {
+        let end = std.text.floor_char_boundary(line, if line.len() - offset > width { offset + width } else { line.len() })
+        out.push_str_range(line, offset, end - offset)
+        out.push_str("\r\n")
+        offset = end
+        if offset < line.len() {
+            out.push_str(" ")
+            width = 74
+        }
+    }
+}
+
+fn write_component(mut out: std.text.Builder, component: Component) {
+    write_line(mut out, "BEGIN:${component.name}")
+    for entry in component.entries {
+        match entry {
+            .Property(p) => write_line(mut out, "${p.name}${p.parameters}:${p.value}"),
+            .Component(child) => write_component(mut out, child)
+        }
+    }
+    write_line(mut out, "END:${component.name}")
+}
+
+pub fn serialize(components: Vec<Component>) -> str {
+    let out = std.text.Builder.new()
+    for component in components {
+        write_component(mut out, component)
+    }
+    std.text.Builder.finish(move out)
+}

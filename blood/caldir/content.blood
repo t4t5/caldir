@@ -1,0 +1,51 @@
+namespace caldir
+
+fn parameters(suffix: str) -> Vec<icalendar.Parameter> fails { InvalidIcs, std.Malformed } {
+    icalendar.parse_parameters(suffix) catch {
+        icalendar.Invalid { message, .. } => fail InvalidIcs { message },
+        _ => ?
+    }
+}
+
+@derive(std.Json)
+struct Participant {
+    address: str,
+    name: Option<str> = .None,
+    status: Option<str> = .None
+}
+
+fn participant(prop: icalendar.Property) -> str fails { InvalidIcs, std.Malformed } {
+    let person = Participant { address: prop.value.clone() }
+    if std.text.ascii_lower_str(prop.value).starts_with("mailto:") {
+        person.address = prop.value[7..prop.value.len()].clone()
+    }
+    for param in parameters(prop.parameters)? {
+        let value = param.values[0]
+        if param.name == "CN" { person.name = .Some(value.clone()) }
+        if prop.name == "ATTENDEE" && param.name == "PARTSTAT" &&
+            (value is "ACCEPTED" | "DECLINED" | "TENTATIVE" | "NEEDS-ACTION") {
+            person.status = .Some(value.clone())
+        }
+    }
+    std.json.encode(person)
+}
+
+fn reminder(child: icalendar.Component) -> Option<i64> fails { InvalidIcs, std.Malformed } {
+    if child.name != "VALARM" { return .None }
+    for entry in child.entries {
+        if entry is .Property(prop) && prop.name == "TRIGGER" {
+            for param in parameters(prop.parameters)? {
+                if (param.name == "VALUE" && !std.text.eq_ignore_ascii_case(param.values[0], "DURATION")) ||
+                    (param.name == "RELATED" && !std.text.eq_ignore_ascii_case(param.values[0], "START")) {
+                    return .None
+                }
+            }
+            let duration = icalendar.parse_duration(prop.value) catch {
+                icalendar.Invalid { .. } => { return .None }
+            }
+            let seconds = duration.days * 86400 + duration.seconds
+            if seconds <= 0 && seconds % 60 == 0 { return .Some(-seconds / 60) }
+        }
+    }
+    .None
+}
