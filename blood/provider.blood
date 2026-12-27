@@ -1,0 +1,37 @@
+namespace caldir
+
+pub struct ProviderError { message: str }
+
+pub fn fixture_events() -> Vec<ListedEvent>
+    needs { std.sys.Process }
+    fails { std.sys.IoError, std.json.Bad, ProviderError, InvalidIcs, std.Malformed, std.Overflow } {
+    let request = "{\"command\":\"list_events\",\"params\":{\"from\":\"1970-01-01T00:00:00Z\",\"to\":\"2100-01-01T00:00:00Z\"}}\n"
+    let cmd = std.sys.command("caldir-provider-blood-fixture")
+    cmd.timeout_ns = 5000000000
+    let child = std.sys.spawn_stdin(cmd)?
+    child.write_all(std.bytes.of_str(request).view_of()) catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.PipeChild.abort(move child)
+            fail std.sys.IoError { kind, path }
+        }
+    }
+    let output = std.sys.PipeChild.close(move child)?
+    if output.status != std.sys.Exit.Code(0) {
+        fail ProviderError { message: "Provider exited with ${output.status}: ${output.stderr}" }
+    }
+    let response_bytes = std.bytes.of_str(output.stdout)
+    let response = std.json.Cursor.new(response_bytes.view_of())
+    if response.field("status")?.as_str()? != "success" {
+        fail ProviderError { message: response.str_or("error", "Unknown provider error")? }
+    }
+    let payload: Vec<str> = response.field("data")?.decode()?
+    let events: Vec<ListedEvent> = Vec.new()
+    for ics in payload {
+        let parsed = parse_ics(ics, .None)?
+        if parsed.len() != 1 {
+            fail ProviderError { message: "Expected one VEVENT per RPC item" }
+        }
+        events.push(parsed[0].clone())
+    }
+    events
+}

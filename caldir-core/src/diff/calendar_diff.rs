@@ -263,7 +263,12 @@ fn local_is_newer(local: &CalendarEvent, remote: &RemoteEvent) -> bool {
 }
 
 #[cfg(test)]
+#[path = "blood_parity.rs"]
+mod blood_parity;
+
+#[cfg(test)]
 mod tests {
+    use super::blood_parity::compute;
     use super::*;
     use crate::Event;
     use crate::event::{EventTime, Recurrence, RecurrenceId};
@@ -290,7 +295,7 @@ mod tests {
         let remote_events = vec![];
         let synced_ids = SyncBases::new();
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             local_events,
             remote_events,
             &synced_ids,
@@ -309,7 +314,7 @@ mod tests {
         let remote_events = vec![RemoteEvent::new(new_event.clone())];
         let synced_ids = SyncBases::new();
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             local_events,
             remote_events,
             &synced_ids,
@@ -334,7 +339,7 @@ mod tests {
                 sync_bases.insert_known_event_id(master.event_instance_id());
             }
 
-            let diff = CalendarDiff::compute(
+            let diff = compute(
                 vec![calendar_event],
                 vec![],
                 &sync_bases,
@@ -359,7 +364,7 @@ mod tests {
         let mut sync_bases = SyncBases::new();
         sync_bases.insert_event_base(master.event_instance_id(), master.clone());
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![local_master, local_override],
             vec![RemoteEvent::new(cancelled_master.clone())],
             &sync_bases,
@@ -386,7 +391,7 @@ mod tests {
         let local_master = calendar.create_event(master.clone()).unwrap();
         let local_override = calendar.create_event(override_event.clone()).unwrap();
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![local_master, local_override],
             vec![],
             &SyncBases::new(),
@@ -413,7 +418,7 @@ mod tests {
         let mut sync_bases = SyncBases::new();
         sync_bases.insert_event_base(master.event_instance_id(), master.clone());
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![local_master, local_override],
             vec![RemoteEvent::new(master)],
             &sync_bases,
@@ -430,7 +435,7 @@ mod tests {
         let (_master, override_event) = recurring_series();
         let local_override = calendar.create_event(override_event.clone()).unwrap();
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![local_override],
             vec![],
             &SyncBases::new(),
@@ -463,7 +468,7 @@ mod tests {
             from: Some(Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap()),
             to: Some(Utc.with_ymd_and_hms(2027, 1, 2, 0, 0, 0).unwrap()),
         };
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![local_master, local_override],
             vec![],
             &sync_bases,
@@ -484,7 +489,7 @@ mod tests {
         let local_events = vec![];
         let remote_events = vec![RemoteEvent::new(remote_event.clone())];
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             local_events,
             remote_events,
             &synced_ids,
@@ -510,7 +515,7 @@ mod tests {
         // timestamp keeps the test deterministic vs. the just-written tempfile.
         cancelled.last_modified = Some(Utc.with_ymd_and_hms(3000, 1, 1, 0, 0, 0).unwrap());
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![calendar_event],
             vec![RemoteEvent::new(cancelled.clone())],
             &SyncBases::new(),
@@ -538,7 +543,7 @@ mod tests {
         let mut synced_ids = SyncBases::new();
         synced_ids.insert_known_event_id(cancelled.event_instance_id());
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![],
             vec![RemoteEvent::new(cancelled)],
             &synced_ids,
@@ -562,7 +567,7 @@ mod tests {
             Some(RecurrenceId::from_event_time(master.start.clone()));
         cancelled_instance.status = Status::Cancelled;
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![calendar_event],
             vec![
                 RemoteEvent::new(master),
@@ -587,7 +592,7 @@ mod tests {
             Some(RecurrenceId::from_event_time(master.start.clone()));
         cancelled_instance.status = Status::Cancelled;
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![],
             vec![
                 RemoteEvent::new(master.clone()),
@@ -621,7 +626,7 @@ mod tests {
         let mut sync_bases = SyncBases::new();
         sync_bases.insert_known_event_id(master.event_instance_id());
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![],
             vec![
                 RemoteEvent::new(master.clone()),
@@ -646,7 +651,7 @@ mod tests {
         cancelled_instance.recurrence_id =
             Some(RecurrenceId::from_event_time(master.start.clone()));
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![],
             vec![
                 RemoteEvent::new(master),
@@ -674,7 +679,7 @@ mod tests {
         remote.summary = Some("Now with extra data".into());
         remote.location = Some("Somewhere".into());
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![calendar_event],
             vec![RemoteEvent::new(remote)],
             &SyncBases::new(),
@@ -708,7 +713,7 @@ mod tests {
             to: Some(Utc.with_ymd_and_hms(2027, 5, 14, 0, 0, 0).unwrap()),
         };
 
-        let diff = CalendarDiff::compute(vec![calendar_event], vec![], &synced_ids, &range);
+        let diff = compute(vec![calendar_event], vec![], &synced_ids, &range);
 
         assert_eq!(diff.outgoing, vec![]);
         assert_eq!(diff.incoming, vec![]);
@@ -725,7 +730,7 @@ mod tests {
         let local_events = vec![calendar_event];
         let remote_events = vec![];
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             local_events,
             remote_events,
             &synced_ids,
@@ -745,7 +750,7 @@ mod tests {
         let mut sync_bases = SyncBases::new();
         sync_bases.insert_event_base(id, local_event.clone());
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![calendar_event],
             vec![],
             &sync_bases,
@@ -771,7 +776,7 @@ mod tests {
         let local_events = vec![calendar_event];
         let remote_events = vec![RemoteEvent::new(remote_event.clone())];
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             local_events,
             remote_events,
             &synced_ids,
@@ -807,7 +812,7 @@ mod tests {
         let mut sync_bases = SyncBases::new();
         sync_bases.insert_event_base(base.event_instance_id(), base);
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![calendar_event],
             vec![RemoteEvent::new(remote.clone())],
             &sync_bases,
@@ -838,7 +843,7 @@ mod tests {
         let mut sync_bases = SyncBases::new();
         sync_bases.insert_event_base(base.event_instance_id(), base.clone());
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![calendar_event],
             vec![RemoteEvent::new(remote.clone())],
             &sync_bases,
@@ -874,7 +879,7 @@ mod tests {
         let mut sync_bases = SyncBases::new();
         sync_bases.insert_event_base(base.event_instance_id(), base.clone());
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![calendar_event],
             vec![RemoteEvent::new(remote.clone())],
             &sync_bases,
@@ -908,7 +913,7 @@ mod tests {
         let mut sync_bases = SyncBases::new();
         sync_bases.insert_event_base(base.event_instance_id(), base);
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![calendar_event],
             vec![RemoteEvent::new(remote.clone())],
             &sync_bases,
@@ -941,7 +946,7 @@ mod tests {
         let mut synced_ids = SyncBases::new();
         synced_ids.insert_known_event_id(local_event.event_instance_id());
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![calendar_event],
             vec![RemoteEvent::new(remote_event)],
             &synced_ids,
@@ -972,7 +977,7 @@ mod tests {
         let mut synced_ids = SyncBases::new();
         synced_ids.insert_known_event_id(local_event.event_instance_id());
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![calendar_event],
             vec![RemoteEvent::new(remote_event.clone())],
             &synced_ids,
@@ -1010,7 +1015,7 @@ mod tests {
         let mut synced_ids = SyncBases::new();
         synced_ids.insert_known_event_id(local_event.event_instance_id());
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![calendar_event],
             vec![RemoteEvent::new(remote_event.clone())],
             &synced_ids,
@@ -1047,7 +1052,7 @@ mod tests {
         let mut synced_ids = SyncBases::new();
         synced_ids.insert_known_event_id(local_event.event_instance_id());
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![calendar_event],
             vec![RemoteEvent::new(remote_event)],
             &synced_ids,
@@ -1081,7 +1086,7 @@ mod tests {
         let mut synced_ids = SyncBases::new();
         synced_ids.insert_known_event_id(local_event.event_instance_id());
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             vec![calendar_event],
             vec![RemoteEvent::new(remote_event.clone())],
             &synced_ids,
@@ -1135,7 +1140,7 @@ mod tests {
         let local_events = vec![calendar_event];
         let remote_events = vec![RemoteEvent::new(remote_event.clone())];
 
-        let diff = CalendarDiff::compute(
+        let diff = compute(
             local_events,
             remote_events,
             &synced_ids,
@@ -1174,7 +1179,7 @@ mod tests {
             to: Some(Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap()),
         };
 
-        let diff = CalendarDiff::compute(vec![calendar_event], vec![], &synced_ids, &range);
+        let diff = compute(vec![calendar_event], vec![], &synced_ids, &range);
 
         assert_eq!(diff.outgoing, vec![]);
         assert_eq!(diff.incoming, vec![]);
@@ -1199,7 +1204,7 @@ mod tests {
             to: Some(Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap()),
         };
 
-        let diff = CalendarDiff::compute(vec![calendar_event], vec![], &synced_ids, &range);
+        let diff = compute(vec![calendar_event], vec![], &synced_ids, &range);
 
         assert_eq!(diff.outgoing, vec![]);
         assert_eq!(diff.incoming, vec![EventChange::Delete(event)]);
@@ -1241,7 +1246,7 @@ mod tests {
                         bases.insert_known_event_id(event.event_instance_id());
                     }
 
-                    let diff = CalendarDiff::compute(vec![local], vec![], &bases, &range);
+                    let diff = compute(vec![local], vec![], &bases, &range);
                     assert!(
                         diff.is_empty(),
                         "year={year}, synced={synced}, recurring={recurring}"
@@ -1268,7 +1273,7 @@ mod tests {
             let mut bases = SyncBases::new();
             bases.insert_known_event_id(event.event_instance_id());
 
-            let diff = CalendarDiff::compute(vec![local], vec![], &bases, &range);
+            let diff = compute(vec![local], vec![], &bases, &range);
             assert_eq!(diff.incoming, vec![EventChange::Delete(event)]);
             assert!(diff.outgoing.is_empty());
         }
@@ -1303,8 +1308,7 @@ mod tests {
             let mut bases = SyncBases::new();
             bases.insert_event_base(master.event_instance_id(), master);
 
-            let diff =
-                CalendarDiff::compute(vec![local_master, local_override], vec![], &bases, &range);
+            let diff = compute(vec![local_master, local_override], vec![], &bases, &range);
             assert!(diff.incoming.is_empty());
             assert_eq!(diff.outgoing, vec![EventChange::Create(override_event)]);
         }

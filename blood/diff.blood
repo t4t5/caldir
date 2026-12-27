@@ -1,0 +1,173 @@
+namespace caldir
+
+@derive(Eq, Hash, std.Json)
+pub struct Identity {
+    uid: str,
+    recurrence_id: Option<str>
+}
+
+@derive(std.Json)
+pub struct Timestamp {
+    seconds: i64,
+    nanos: u32
+}
+
+@derive(std.Json)
+pub struct Event {
+    id: Identity,
+    content: str,
+    visibility: Option<str>,
+    cancelled: bool,
+    recurring: bool,
+    in_window: bool,
+    modified: Option<Timestamp>,
+    sequence: i32
+}
+
+@derive(std.Json)
+pub struct Base {
+    id: Identity,
+    event: Option<Event>
+}
+
+@derive(std.Json)
+pub struct Snapshot {
+    local: Vec<Event>,
+    remote: Vec<Event>,
+    bases: Vec<Base>
+}
+
+@derive(std.Json, Eq)
+pub struct Change {
+    action: str,
+    local: Option<u64>,
+    remote: Option<u64>,
+    visibility: Option<str>
+}
+
+@derive(std.Json, Eq)
+pub struct Diff {
+    incoming: Vec<Change>,
+    outgoing: Vec<Change>
+}
+
+enum Direction { Push, Pull, Unchanged }
+
+fn same(a: Event, b: Event) -> bool {
+    a.content == b.content && a.visibility == b.visibility
+}
+
+fn local_is_newer(local: Event, remote: Event) -> bool {
+    if remote.modified is .None && local.sequence != remote.sequence {
+        return local.sequence > remote.sequence
+    }
+    match (local.modified, remote.modified) {
+        (.Some(l), .Some(r)) => l.seconds > r.seconds || (l.seconds == r.seconds && l.nanos > r.nanos),
+        (_, .Some(_)) => false,
+        (_, .None) => true
+    }
+}
+
+fn direction(local: Event, remote: Event, base: Option<Event>) -> Direction {
+    if same(local, remote) || (local.cancelled && remote.cancelled) {
+        return .Unchanged
+    }
+    if local.visibility is .None && local.content == remote.content {
+        return .Pull
+    }
+    if base is .Some(event) {
+        match (same(local, event), same(remote, event)) {
+            (true, true) => { return .Unchanged },
+            (false, true) => { return .Push },
+            (true, false) => { return .Pull },
+            _ => {}
+        }
+    }
+    if local_is_newer(local, remote) { .Push } else { .Pull }
+}
+
+fn orphaned(event: Event, live: Set<str>, local_masters: Map<str, bool>,
+            bases: Map<Identity, u64>) -> bool {
+    if event.id.recurrence_id is .None || live.contains(event.id.uid) {
+        return false
+    }
+    let master = Identity { uid: event.id.uid.clone(), recurrence_id: .None }
+    bases.contains(master) && (local_masters.get_cloned(event.id.uid) ?? true)
+}
+
+pub fn compute(snapshot: Snapshot) -> Diff {
+    let bases: Map<Identity, u64> = Map.new()
+    for i in 0..snapshot.bases.len() {
+        bases.insert(snapshot.bases[i].id.clone(), i)
+    }
+    let local_ids: Set<Identity> = Set.new()
+    let remote_ids: Map<Identity, u64> = Map.new()
+    let local_masters: Map<str, bool> = Map.new()
+    let live: Set<str> = Set.new()
+    let retained: Set<str> = Set.new()
+    for event in snapshot.local {
+        local_ids.insert(event.id.clone())
+        if event.recurring && event.id.recurrence_id is .None {
+            local_masters.insert(event.id.uid.clone(), event.in_window)
+            retained.insert(event.id.uid.clone())
+        }
+    }
+    for i in 0..snapshot.remote.len() {
+        let event = snapshot.remote[i]
+        remote_ids.insert(event.id.clone(), i)
+        if event.recurring && event.id.recurrence_id is .None && !event.cancelled {
+            live.insert(event.id.uid.clone())
+            if !local_ids.contains(event.id) && !bases.contains(event.id) {
+                retained.insert(event.id.uid.clone())
+            }
+        }
+    }
+
+    let incoming: Vec<Change> = Vec.new()
+    let outgoing: Vec<Change> = Vec.new()
+    for i in 0..snapshot.local.len() {
+        let event = snapshot.local[i]
+        if remote_ids.get_cloned(event.id) is .Some(j) {
+            let remote = snapshot.remote[j]
+            let base: Option<Event> = match bases.get_cloned(event.id) {
+                .Some(k) => snapshot.bases[k].event.clone(),
+                .None => .None
+            }
+            match direction(event, remote, base) {
+                .Push => {
+                    let visibility = match event.visibility {
+                        .Some(v) => Option.Some(v.clone()),
+                        .None => remote.visibility.clone()
+                    }
+                    outgoing.push(Change { action: "update", local: .Some(i), remote: .Some(j), visibility })
+                },
+                .Pull => incoming.push(Change {
+                    action: "update", local: .Some(i), remote: .Some(j), visibility: remote.visibility.clone()
+                }),
+                .Unchanged => {}
+            }
+        } else if event.in_window {
+            if bases.contains(event.id) || orphaned(event, live, local_masters, bases) {
+                incoming.push(Change { action: "delete", local: .Some(i), remote: .None, visibility: event.visibility.clone() })
+            } else {
+                outgoing.push(Change { action: "create", local: .Some(i), remote: .None, visibility: event.visibility.clone() })
+            }
+        }
+    }
+    for j in 0..snapshot.remote.len() {
+        let event = snapshot.remote[j]
+        if local_ids.contains(event.id) {
+            continue
+        }
+        if event.cancelled {
+            if event.id.recurrence_id is .Some(_) && retained.contains(event.id.uid) {
+                incoming.push(Change { action: "create", local: .None, remote: .Some(j), visibility: event.visibility.clone() })
+            }
+        } else if bases.contains(event.id) {
+            outgoing.push(Change { action: "delete", local: .None, remote: .Some(j), visibility: event.visibility.clone() })
+        } else {
+            incoming.push(Change { action: "create", local: .None, remote: .Some(j), visibility: event.visibility.clone() })
+        }
+    }
+    Diff { incoming, outgoing }
+}

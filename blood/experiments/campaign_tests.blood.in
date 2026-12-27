@@ -1,0 +1,45 @@
+namespace caldir
+
+@derive(std.Json)
+struct OracleRow {
+    input: Snapshot,
+    expected: Diff
+}
+
+fn sample(mut tape: std.Tape) -> u64 {
+    let past = tape.pick(2)
+    let master = tape.pick(MASTERS)
+    let exception = tape.pick(OVERRIDES)
+    (past * MASTERS + master) * OVERRIDES + exception
+}
+
+fn check_row(index: u64, drop_tombstones: bool) fails { std.json.Bad } {
+    let row: OracleRow = std.json.decode(recurrence_oracle(index))?
+    let actual = compute(row.input)
+    if drop_tombstones {
+        actual.incoming = actual.incoming.filter { change =>
+            if change.action == "create" && change.remote is .Some(j) {
+                !row.input.remote[j].cancelled
+            } else {
+                true
+            }
+        }
+    }
+    assert (index, std.json.encode(actual)) == (index, std.json.encode(row.expected))
+}
+
+test "all generated recurrence cases match Rust" {
+    for i in 0..(2 * MASTERS * OVERRIDES) {
+        check_row(i, false)?
+    }
+}
+
+@tag("seeded")
+test "seeded recurrence parity" (seed: u64, mut tape: std.Tape) {
+    check_row(sample(mut tape), false)?
+}
+
+@tag("mutation")
+test "seeded recurrence parity without tombstones" (seed: u64, mut tape: std.Tape) {
+    check_row(sample(mut tape), true)?
+}

@@ -1,0 +1,89 @@
+namespace caldir
+
+fn example(uid: str) -> Event {
+    Event {
+        id: Identity { uid: uid.clone(), recurrence_id: .None },
+        content: "original",
+        visibility: .None,
+        cancelled: false,
+        recurring: false,
+        in_window: true,
+        modified: .None,
+        sequence: 0
+    }
+}
+
+test "absence across windows, history and cancellation" {
+    for known in [false, true] {
+        for in_window in [false, true] {
+            for cancelled in [false, true] {
+                let event = example("one")
+                event.in_window = in_window
+                event.cancelled = cancelled
+                let bases: Vec<Base> = Vec.new()
+                if known {
+                    bases.push(Base { id: event.id.clone(), event: .None })
+                }
+                let left = compute(Snapshot { local: [event.clone()].to_vec(), remote: Vec.new(), bases: bases.clone() })
+                let right = compute(Snapshot { local: Vec.new(), remote: [event.clone()].to_vec(), bases })
+                assert left.incoming.len() == (if in_window && known { 1 } else { 0 })
+                assert left.outgoing.len() == (if in_window && !known { 1 } else { 0 })
+                assert right.incoming.len() == (if !cancelled && !known { 1 } else { 0 })
+                assert right.outgoing.len() == (if !cancelled && known { 1 } else { 0 })
+                if in_window && known { assert left.incoming[0].action == "delete" }
+                if in_window && !known { assert left.outgoing[0].action == "create" }
+                if !cancelled && !known { assert right.incoming[0].action == "create" }
+                if !cancelled && known { assert right.outgoing[0].action == "delete" }
+            }
+        }
+    }
+}
+
+test "three-way comparison takes precedence over mtime" {
+    let original = example("shared")
+    let local = original.clone()
+    local.modified = .Some(Timestamp { seconds: 20, nanos: 0 })
+    let remote = original.clone()
+    remote.content = "remote edit"
+    remote.modified = .Some(Timestamp { seconds: 10, nanos: 0 })
+    let snapshot = Snapshot {
+        local: [local].to_vec(),
+        remote: [remote].to_vec(),
+        bases: [Base { id: original.id.clone(), event: .Some(original.clone()) }].to_vec()
+    }
+    let diff = compute(snapshot)
+    assert diff.outgoing.len() == 0
+    assert diff.incoming.len() == 1
+    assert diff.incoming[0].action == "update"
+}
+
+test "visibility survives an outgoing edit" {
+    let local = example("shared")
+    local.content = "local edit"
+    let remote = example("shared")
+    remote.visibility = .Some("private")
+    let diff = compute(Snapshot { local: [local].to_vec(), remote: [remote].to_vec(), bases: Vec.new() })
+    assert diff.incoming.len() == 0
+    assert diff.outgoing.len() == 1
+    assert diff.outgoing[0].visibility == Option.Some("private")
+}
+
+test "cancelled overrides follow only their own retained master" {
+    let master = example("series")
+    master.recurring = true
+    let tombstone = example("series")
+    tombstone.id.recurrence_id = .Some("20260102")
+    tombstone.cancelled = true
+    let orphan = tombstone.clone()
+    orphan.id.uid = "other"
+    let snapshot = Snapshot {
+        local: Vec.new(),
+        remote: [master, tombstone, orphan].to_vec(),
+        bases: Vec.new()
+    }
+    let diff = compute(snapshot)
+    assert diff.outgoing.len() == 0
+    assert diff.incoming.len() == 2
+    assert diff.incoming[0].remote == Option.Some(0u64)
+    assert diff.incoming[1].remote == Option.Some(1u64)
+}

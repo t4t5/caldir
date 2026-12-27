@@ -1,0 +1,24 @@
+namespace caldir
+
+test "folded lines and quoted property parameters" {
+    let text = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:abc\r\nDTSTART;VALUE=DATE:20260101\r\nSUMMARY:Two \r\n\tlines\r\nATTENDEE;CN=\"One:Two\":mailto:one@example.test\r\nCLASS:PRIVATE\r\nLAST-MODIFIED:20260101T000000Z\r\nSEQUENCE:3\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    let events = parse_ics(text, .None)?
+    assert events.len() == 1
+    assert events[0].summary == "Two lines"
+    assert events[0].start == "20260101"
+    assert events[0].event.visibility == Option.Some("private")
+    assert events[0].event.sequence == 3
+    let .Some(modified) = events[0].event.modified else { assert false; return }
+    assert modified.seconds == 1767225600
+}
+
+test "rejects an unfinished calendar" {
+    let rejected = try {
+        let _ = parse_ics("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:abc\n", .None)?
+        false
+    } catch {
+        InvalidIcs { .. } => true,
+        _ => ?
+    }
+    assert rejected
+}
