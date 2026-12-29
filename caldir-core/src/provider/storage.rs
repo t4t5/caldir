@@ -19,7 +19,7 @@ pub struct ProviderStorage {
 }
 
 impl ProviderStorage {
-    // For tests:
+    /// Use an explicit storage directory for this provider.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
         let secrets = SecretStore::new(&root);

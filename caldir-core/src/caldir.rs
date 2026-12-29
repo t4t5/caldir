@@ -33,9 +33,16 @@ impl Caldir {
 
     /// Like `load`, but reads the config from an explicit path.
     pub fn load_from(config_path: impl Into<PathBuf>) -> Result<Self, CaldirError> {
+        Self::load_with_providers(config_path, ProviderRegistry::from_system_path())
+    }
+
+    /// Load the config with the supplied providers, skipping `PATH` discovery.
+    pub fn load_with_providers(
+        config_path: impl Into<PathBuf>,
+        providers: ProviderRegistry,
+    ) -> Result<Self, CaldirError> {
         let config_path = config_path.into();
         let config = CaldirConfig::load_or_default(&config_path)?;
-        let providers = ProviderRegistry::from_system_path();
 
         Ok(Self {
             config,

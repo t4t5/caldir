@@ -4,16 +4,14 @@
 //! On submit: discovers endpoints, saves session.
 
 use anyhow::Result;
-use caldir_core::provider::ProviderStorage;
 use caldir_core::rpc::{
     Connect, ConnectResponse, ConnectStepKind, CredentialField, CredentialsData, FieldType,
 };
-use caldir_provider_caldav::caldav::ops;
 
-use crate::constants::PROVIDER_NAME;
+use crate::caldav::ops;
 use crate::session::{Session, SessionStore};
 
-pub async fn handle(cmd: Connect) -> Result<ConnectResponse> {
+pub async fn handle(sessions: &SessionStore, cmd: Connect) -> Result<ConnectResponse> {
     // If data contains credentials, this is the submit step.
     if cmd.data.contains_key("server_url") {
         let server_url = cmd
@@ -45,8 +43,7 @@ pub async fn handle(cmd: Connect) -> Result<ConnectResponse> {
             &endpoints.principal_url,
             &endpoints.calendar_home_url,
         );
-        let store = SessionStore::new(ProviderStorage::for_provider(PROVIDER_NAME)?);
-        store.save(&session)?;
+        sessions.save(&session)?;
 
         return Ok(ConnectResponse::Done {
             account_identifier: Some(account_identifier),

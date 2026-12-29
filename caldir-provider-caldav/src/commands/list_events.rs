@@ -3,13 +3,14 @@
 use anyhow::Result;
 use caldir_core::Event;
 use caldir_core::rpc::ListEvents;
-use caldir_provider_caldav::caldav::ops;
 
+use crate::caldav::ops;
 use crate::remote_config::CaldavRemoteConfig;
+use crate::session::SessionStore;
 
-pub async fn handle(cmd: ListEvents) -> Result<Vec<Event>> {
+pub async fn handle(sessions: &SessionStore, cmd: ListEvents) -> Result<Vec<Event>> {
     let config = CaldavRemoteConfig::try_from(&cmd.remote)?;
-    let (username, password) = crate::commands::credentials(&config).await?;
+    let (username, password) = super::credentials(sessions, &config).await?;
 
     ops::fetch_events(
         &username,

@@ -68,10 +68,36 @@ pub struct State {
     pub deleted_get_empty_200: bool,
     pub deleted_status: u16,
 }
+
+fn propfind(path: &str) -> String {
+    let (href, properties) = match path {
+        "/" => (
+            "/",
+            "<current-user-principal><href>/principal/</href></current-user-principal>",
+        ),
+        "/principal/" => (
+            "/principal/",
+            "<C:calendar-home-set><href>/home/</href></C:calendar-home-set>",
+        ),
+        "/home/" => (
+            "/calendar/",
+            "<resourcetype><collection/><C:calendar/></resourcetype><displayname>Personal</displayname>",
+        ),
+        _ => panic!("unexpected PROPFIND path: {path}"),
+    };
+    format!(
+        r#"<multistatus xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+            <response><href>{href}</href><propstat><prop>{properties}</prop>
+            <status>HTTP/1.1 200 OK</status></propstat></response>
+        </multistatus>"#
+    )
+}
+
 impl State {
     fn respond(&mut self, request: Request) -> Response<Full<Bytes>> {
         let mut response = Response::builder();
         let (status, body) = match request.method.as_str() {
+            "PROPFIND" => (207, propfind(&request.path)),
             "GET" if self.read_status.is_some() => (self.read_status.unwrap(), String::new()),
             "GET" if self.fail_readback && self.version > 1 => (503, String::new()),
             "GET" if request.path == self.href && self.data.is_some() => {
