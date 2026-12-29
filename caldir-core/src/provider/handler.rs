@@ -1,8 +1,4 @@
-//! Scaffolding for caldir providers
-//!
-//! Providers implement [`Handler`].
-//! It takes care of reading JSON payloads from stdin
-//! and writing JSON responses to stdout.
+//! RPC handlers for embedded and standalone providers.
 
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
@@ -69,8 +65,7 @@ pub async fn run_provider<H: Handler>(handler: H) {
     }
 }
 
-/// Process a single JSON-encoded request line and return the JSON-encoded
-/// response. Exposed for unit tests — most providers only need [`run_provider`].
+/// Handle one JSON request and return its JSON response.
 pub async fn process_request<H: Handler>(handler: &H, line: &str) -> String {
     let request: Request = match serde_json::from_str(line) {
         Ok(r) => r,

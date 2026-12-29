@@ -2,13 +2,14 @@
 
 use anyhow::Result;
 use caldir_core::rpc::DeleteEvent;
-use caldir_provider_caldav::caldav::ops;
 
+use crate::caldav::ops;
 use crate::remote_config::CaldavRemoteConfig;
+use crate::session::SessionStore;
 
-pub async fn handle(cmd: DeleteEvent) -> Result<()> {
+pub async fn handle(sessions: &SessionStore, cmd: DeleteEvent) -> Result<()> {
     let config = CaldavRemoteConfig::try_from(&cmd.remote)?;
-    let (username, password) = crate::commands::credentials(&config).await?;
+    let (username, password) = super::credentials(sessions, &config).await?;
 
     ops::delete_event(
         &username,

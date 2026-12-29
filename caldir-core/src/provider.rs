@@ -16,7 +16,7 @@ use account::ProviderAccount;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use transport::{ProviderTransport, SubprocessTransport};
+use transport::{InProcessTransport, ProviderTransport, SubprocessTransport};
 
 pub use error::ProviderError;
 pub use handler::{Error, Handler, Result, process_request, run_provider};
@@ -35,6 +35,11 @@ pub struct Provider {
 }
 
 impl Provider {
+    /// Run a handler in-process, sharing it across provider clones.
+    pub fn from_handler(slug: impl Into<ProviderSlug>, handler: impl Handler + 'static) -> Self {
+        Self::with_transport(slug.into(), Arc::new(InProcessTransport(handler)))
+    }
+
     pub(crate) fn from_binary_path(
         binary_path: PathBuf,
     ) -> std::result::Result<Self, ProviderError> {
@@ -48,13 +53,21 @@ impl Provider {
             .and_then(provider_slug_from_filename)
             .ok_or_else(|| ProviderError::InvalidProviderFilename(binary_path.clone()))?;
 
-        let transport = SubprocessTransport::new(binary_path);
-
-        Ok(Provider {
+        Ok(Self::with_transport(
             slug,
-            transport: Arc::new(transport),
+            Arc::new(SubprocessTransport::new(binary_path)),
+        ))
+    }
+
+    pub(crate) fn with_transport(
+        slug: ProviderSlug,
+        transport: Arc<dyn ProviderTransport>,
+    ) -> Self {
+        Self {
+            slug,
+            transport,
             timeout: None,
-        })
+        }
     }
 
     pub fn slug(&self) -> &ProviderSlug {
@@ -101,18 +114,6 @@ impl Provider {
         match response {
             rpc::Response::Success { data } => Ok(rpc::WireValue::from_wire(data)),
             rpc::Response::Error { error } => Err(ProviderError::Provider(error)),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_transport(
-        slug: ProviderSlug,
-        transport: Arc<dyn ProviderTransport>,
-    ) -> Self {
-        Provider {
-            slug,
-            transport,
-            timeout: None,
         }
     }
 
@@ -178,6 +179,33 @@ mod tests {
 
     fn provider_with_transport(transport: Arc<dyn ProviderTransport>) -> Provider {
         Provider::with_transport(ProviderSlug::from("test"), transport)
+    }
+
+    #[tokio::test]
+    async fn in_process_handler_obeys_provider_timeout() {
+        struct PendingHandler;
+
+        #[async_trait::async_trait]
+        impl Handler for PendingHandler {
+            async fn connect(&self, _: rpc::Connect) -> Result<rpc::ConnectResponse> {
+                std::future::pending().await
+            }
+        }
+
+        let mut provider = Provider::from_handler("test", PendingHandler);
+        let timeout = Duration::from_millis(1);
+        provider.set_timeout(timeout);
+
+        let err = provider
+            .connect(Default::default(), Default::default())
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            ProviderError::TransportFor(slug, ProviderTransportError::Timeout(dur))
+                if slug.as_str() == "test" && dur == timeout
+        ));
     }
 
     #[test]

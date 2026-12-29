@@ -6,19 +6,13 @@ pub mod list_events;
 pub mod update_event;
 
 use anyhow::{Context, Result};
-use caldir_core::provider::ProviderStorage;
 
-use crate::constants::PROVIDER_NAME;
 use crate::remote_config::CaldavRemoteConfig;
 use crate::session::SessionStore;
 
-async fn credentials(config: &CaldavRemoteConfig) -> Result<(String, String)> {
-    resolve_credentials(&ProviderStorage::for_provider(PROVIDER_NAME)?, config).await
-}
-
 /// `(username, password)` from `caldav_password_command`, else the stored session.
-async fn resolve_credentials(
-    storage: &ProviderStorage,
+async fn credentials(
+    sessions: &SessionStore,
     config: &CaldavRemoteConfig,
 ) -> Result<(String, String)> {
     if let Some(command) = &config.caldav_password_command {
@@ -30,7 +24,7 @@ async fn resolve_credentials(
         return Ok((username.to_string(), command.run().await?));
     }
 
-    let session = SessionStore::new(storage.clone()).load(&config.caldav_account)?;
+    let session = sessions.load(&config.caldav_account)?;
     Ok((session.username, session.password))
 }
 
@@ -39,11 +33,12 @@ mod tests {
     use super::*;
     use crate::session::Session;
     use caldir_core::RemoteConfigParams;
+    use caldir_core::provider::ProviderStorage;
     use tempfile::TempDir;
 
-    fn storage_with_session() -> (TempDir, ProviderStorage) {
+    fn store_with_session() -> (TempDir, SessionStore) {
         let tmp = TempDir::new().unwrap();
-        let storage = ProviderStorage::new(tmp.path());
+        let store = SessionStore::new(ProviderStorage::new(tmp.path()));
         let session = Session::new(
             "https://caldav.fastmail.com/",
             "alice@example.com",
@@ -51,8 +46,8 @@ mod tests {
             "https://p/",
             "https://h/",
         );
-        SessionStore::new(storage.clone()).save(&session).unwrap();
-        (tmp, storage)
+        store.save(&session).unwrap();
+        (tmp, store)
     }
 
     fn config(extra: &str) -> CaldavRemoteConfig {
@@ -67,9 +62,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn password_command_wins_over_session() {
-        let (_tmp, storage) = storage_with_session();
+        let (_tmp, store) = store_with_session();
         let config = config(&format!("{ACCOUNT}\n{COMMAND}"));
-        let creds = resolve_credentials(&storage, &config).await.unwrap();
+        let creds = credentials(&store, &config).await.unwrap();
         assert_eq!(
             creds,
             ("alice@example.com".to_string(), "from-command".to_string())
@@ -80,9 +75,9 @@ mod tests {
     #[tokio::test]
     async fn password_command_works_without_session() {
         let tmp = TempDir::new().unwrap();
-        let storage = ProviderStorage::new(tmp.path());
+        let store = SessionStore::new(ProviderStorage::new(tmp.path()));
         let config = config(&format!("{ACCOUNT}\n{COMMAND}"));
-        let creds = resolve_credentials(&storage, &config).await.unwrap();
+        let creds = credentials(&store, &config).await.unwrap();
         assert_eq!(
             creds,
             ("alice@example.com".to_string(), "from-command".to_string())
@@ -91,18 +86,16 @@ mod tests {
 
     #[tokio::test]
     async fn password_command_requires_user_at_host_account() {
-        let (_tmp, storage) = storage_with_session();
+        let (_tmp, store) = store_with_session();
         let config = config(&format!("caldav_account = \"alice\"\n{COMMAND}"));
-        let err = resolve_credentials(&storage, &config).await.unwrap_err();
+        let err = credentials(&store, &config).await.unwrap_err();
         assert!(err.to_string().contains("user@host"));
     }
 
     #[tokio::test]
     async fn falls_back_to_session() {
-        let (_tmp, storage) = storage_with_session();
-        let creds = resolve_credentials(&storage, &config(ACCOUNT))
-            .await
-            .unwrap();
+        let (_tmp, store) = store_with_session();
+        let creds = credentials(&store, &config(ACCOUNT)).await.unwrap();
         assert_eq!(
             creds,
             ("alice@example.com".to_string(), "stored".to_string())
