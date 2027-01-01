@@ -4,55 +4,69 @@ import Layout from "../../layouts/Layout.astro";
 
 <Layout title="Privacy Policy">
   <h1>Privacy Policy</h1>
-  <p class="text-muted text-sm">Last updated: March 2026</p>
+  <p class="text-muted text-sm">Last updated: January 2027</p>
 
   <h2>What caldir does</h2>
-  <p>caldir is an open-source command-line tool that syncs your calendar between cloud providers (like Google Calendar) and local <code>.ics</code> files on your computer. All calendar data is stored locally on your filesystem.</p>
+  <p>caldir is an open-source command-line tool that syncs your calendar between cloud providers (like Google Calendar and Outlook) and local <code>.ics</code> files on your computer. All calendar data is stored locally on your filesystem.</p>
+  <p>Other apps can use caldir to sync calendars too. For renCal, see its own <a href="https://rencal.org/privacy/">privacy policy</a>.</p>
 
   <h2>What caldir.org processes</h2>
-  <p>caldir.org provides an OAuth relay service so you can authenticate with Google Calendar without creating your own Google Cloud project. During authentication:</p>
-  <p><strong>caldir.org temporarily processes:</strong></p>
-  <p>Your OAuth authorization code and tokens pass through caldir.org during the initial authentication and when refreshing expired access tokens. These are relayed directly to and from Google's servers and are <strong>never stored, logged, or retained</strong> on caldir.org.</p>
+  <p>caldir.org provides an OAuth relay service so you can connect Google Calendar and Outlook without registering your own app with Google or Microsoft. iCloud, CalDAV and webcal calendars don't use it.</p>
+  <p>Your OAuth authorization code and tokens pass through caldir.org during the initial authentication and when refreshing expired access tokens. These are relayed directly to and from Google's or Microsoft's servers and are <strong>never stored, logged, or retained</strong> on caldir.org. If a sign-in fails, we may log the error message from Google or Microsoft.</p>
+  <p>Your calendars and events never pass through caldir.org.</p>
 
   <h2>Google user data: scopes and use</h2>
   <p>caldir requests the following Google OAuth scopes:</p>
   <ul>
     <li><code>calendar.calendarlist.readonly</code> — to read your list of calendars so you can choose which ones to sync.</li>
-    <li><code>calendar.events.owned</code> — to read and write calendar events that you own, enabling bidirectional sync between Google Calendar and your local <code>.ics</code> files.</li>
+    <li><code>calendar.events</code> — to read and write calendar events, enabling bidirectional sync between Google Calendar and your local <code>.ics</code> files. The narrower <code>calendar.events.owned</code> scope would leave out events that other people have invited you to.</li>
   </ul>
   <p>caldir uses Google user data <strong>solely</strong> to synchronize your calendar events between Google Calendar and local files on your computer. Your Google data is not used for advertising, analytics, or any other purpose.</p>
+  <p>caldir's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+
+  <h2>Microsoft user data: scopes and use</h2>
+  <p>caldir requests the following Microsoft Graph permissions:</p>
+  <ul>
+    <li><code>Calendars.ReadWrite</code> — to read and write your calendars and events, enabling bidirectional sync between Outlook and your local <code>.ics</code> files.</li>
+    <li><code>User.Read</code> — to get the email address of the account you connect.</li>
+    <li><code>offline_access</code> — to keep syncing without asking you to sign in again.</li>
+  </ul>
+  <p>caldir uses Microsoft user data <strong>solely</strong> to synchronize your calendar events between Outlook and local files on your computer. It is not used for advertising, analytics, or any other purpose.</p>
 
   <h2>Where your data lives</h2>
-  <p>All calendar data and authentication tokens are stored locally on your computer:</p>
+  <p>All calendar data and sign-in details are stored locally on your computer:</p>
   <ul>
     <li>Calendar events are saved as <code>.ics</code> files in your calendar directory (e.g., <code>~/caldir/</code>).</li>
-    <li>OAuth tokens are stored in <code>~/.config/caldir/providers/google/session/</code>.</li>
+    <li>OAuth tokens, and the passwords for iCloud and CalDAV accounts, are stored in <code>~/.config/caldir/providers/</code> (<code>%APPDATA%\caldir\providers\</code> on Windows).</li>
   </ul>
-  <p>No Google user data is stored on caldir.org or any remote server controlled by caldir.</p>
+  <p>No calendar data or sign-in details are stored on caldir.org or any remote server controlled by caldir.</p>
 
   <h2>Data protection</h2>
-  <p>caldir protects your Google user data through the following mechanisms:</p>
+  <p>caldir protects your Google and Microsoft user data through the following mechanisms:</p>
   <ul>
-    <li>All communication with Google's APIs and the caldir.org OAuth relay is encrypted in transit using HTTPS/TLS.</li>
+    <li>All communication with Google's and Microsoft's APIs and the caldir.org OAuth relay is encrypted in transit using HTTPS/TLS.</li>
     <li>OAuth tokens and calendar data are stored only on your local filesystem, protected by your operating system's file permissions.</li>
     <li>The caldir.org OAuth relay processes authorization codes and tokens in memory only — they are never written to disk, logged, or persisted.</li>
-    <li>caldir requests the minimum OAuth scopes necessary for calendar sync (read-only calendar list, owned events only).</li>
+    <li>caldir requests the minimum OAuth scopes necessary for calendar sync.</li>
   </ul>
 
   <h2>Data retention and deletion</h2>
-  <p><strong>On caldir.org:</strong> No Google user data is retained. Authorization codes and tokens pass through in memory during authentication and token refresh, and are immediately discarded.</p>
+  <p><strong>On caldir.org:</strong> No Google or Microsoft user data is retained. Authorization codes and tokens pass through in memory during authentication and token refresh, and are immediately discarded.</p>
   <p><strong>On your computer:</strong> Calendar data and OAuth tokens are stored locally for as long as you choose to keep them. You can delete your data at any time by:</p>
   <ul>
+    <li>Revoking caldir's access in your <a href="https://myaccount.google.com/connections">Google</a> or <a href="https://account.microsoft.com/privacy/app-access">Microsoft</a> account. Do this first, so that deleting your local files can't sync back to your calendar.</li>
+    <li>Deleting your stored sign-in details (e.g., <code>rm -rf ~/.config/caldir/</code>).</li>
     <li>Deleting your local calendar files (e.g., <code>rm -rf ~/caldir/</code>).</li>
-    <li>Deleting your stored OAuth tokens (e.g., <code>rm -rf ~/.config/caldir/</code>).</li>
-    <li>Revoking caldir's access in your <a href="https://myaccount.google.com/permissions">Google Account permissions</a>.</li>
   </ul>
 
   <h2>Third parties</h2>
-  <p>caldir does not share your Google user data with any third parties. The only external services involved are Google Calendar (for sync) and the caldir.org OAuth relay (for authentication only, with no data retention).</p>
+  <p>caldir does not share your Google or Microsoft user data with any third parties. The only external services involved are the calendar providers you connect (for sync) and the caldir.org OAuth relay (for Google and Outlook authentication only, with no data retention). The relay runs on <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare</a>, which also processes your IP address.</p>
+
+  <h2>This website</h2>
+  <p>We count visits to caldir.org with <a href="https://plausible.io/data-policy">Plausible</a>, which we host ourselves and which doesn't use cookies. Our fonts load from Google Fonts, so Google receives your IP address when you visit.</p>
 
   <h2>Self-hosted alternative</h2>
-  <p>If you prefer not to use the caldir.org relay, you can create your own Google Cloud project and provide your own OAuth credentials. In this mode, caldir.org is not involved at all.</p>
+  <p>If you prefer not to use the caldir.org relay, you can register your own app with Google or Microsoft and provide its OAuth credentials. In this mode, caldir.org is not involved at all.</p>
 
   <h2>Contact</h2>
   <p>For questions about this privacy policy, open an issue on <a href="https://github.com/t4t5/caldir">GitHub</a>.</p>
