@@ -5,6 +5,7 @@
 
 use serde::{Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -48,18 +49,71 @@ pub enum SecretError {
     },
 }
 
-/// Typed access to a provider's secrets, stored as owner-only TOML files at
-/// `{root}/{key}.toml`.
+/// Pluggable persistence backend for [`SecretStore`].
+///
+/// The default backend writes owner-only TOML files under a provider storage
+/// root; mobile apps can supply an OS Keychain / Keystore implementation so
+/// provider credentials never sit in plaintext files.
+pub trait SecretBackend: Send + Sync + std::fmt::Debug {
+    fn read(&self, key: &str) -> Result<Option<String>, std::io::Error>;
+    fn write(&self, key: &str, contents: &str) -> Result<(), std::io::Error>;
+    fn delete(&self, key: &str) -> Result<(), std::io::Error>;
+}
+
+#[derive(Debug, Clone)]
+struct FileSecretBackend {
+    root: PathBuf,
+}
+
+impl FileSecretBackend {
+    fn path(&self, key: &str) -> PathBuf {
+        self.root.join(format!("{key}.toml"))
+    }
+}
+
+impl SecretBackend for FileSecretBackend {
+    fn read(&self, key: &str) -> Result<Option<String>, std::io::Error> {
+        let path = self.path(key);
+        match std::fs::read_to_string(&path) {
+            Ok(contents) => Ok(Some(contents)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(with_path(err, &path)),
+        }
+    }
+
+    // `atomic_write` stages in a `NamedTempFile`, which is created 0600 on Unix.
+    fn write(&self, key: &str, contents: &str) -> Result<(), std::io::Error> {
+        let path = self.path(key);
+        crate::utils::atomic_write(&path, contents.as_bytes()).map_err(|err| with_path(err, &path))
+    }
+
+    fn delete(&self, key: &str) -> Result<(), std::io::Error> {
+        let path = self.path(key);
+        match std::fs::remove_file(&path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(with_path(err, &path)),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Typed access to a provider's secrets, backed by owner-only TOML files at
+/// `{root}/{key}.toml` by default or a caller-provided [`SecretBackend`].
 ///
 /// Keys are `/`-separated names such as `session/alice@example.com`.
 #[derive(Debug, Clone)]
 pub struct SecretStore {
-    root: PathBuf,
+    backend: Arc<dyn SecretBackend>,
 }
 
 impl SecretStore {
     pub(super) fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self::with_backend(Arc::new(FileSecretBackend { root: root.into() }))
+    }
+
+    /// Create a secret store backed by a custom implementation (such as an OS
+    /// keyring or mobile Keychain).
+    pub fn with_backend(backend: Arc<dyn SecretBackend>) -> Self {
+        Self { backend }
     }
 
     pub fn load<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, SecretError> {
@@ -74,17 +128,18 @@ impl SecretStore {
             })
     }
 
-    // `atomic_write` stages in a `NamedTempFile`, which is created 0600 on Unix.
     pub fn save<T: Serialize>(&self, key: &str, value: &T) -> Result<(), SecretError> {
-        let path = self.path(key)?;
+        validate_key(key)?;
         let contents = toml::to_string_pretty(value).map_err(|source| SecretError::Serialize {
             key: key.to_string(),
             source,
         })?;
-        crate::utils::atomic_write(&path, contents.as_bytes()).map_err(|err| SecretError::Write {
-            key: key.to_string(),
-            source: with_path(err, &path),
-        })
+        self.backend
+            .write(key, &contents)
+            .map_err(|source| SecretError::Write {
+                key: key.to_string(),
+                source,
+            })
     }
 
     pub fn exists(&self, key: &str) -> Result<bool, SecretError> {
@@ -93,31 +148,21 @@ impl SecretStore {
 
     /// Deleting a missing secret is not an error.
     pub fn delete(&self, key: &str) -> Result<(), SecretError> {
-        let path = self.path(key)?;
-        match std::fs::remove_file(&path) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(SecretError::Delete {
+        validate_key(key)?;
+        self.backend
+            .delete(key)
+            .map_err(|source| SecretError::Delete {
                 key: key.to_string(),
-                source: with_path(err, &path),
-            }),
-            _ => Ok(()),
-        }
+                source,
+            })
     }
 
     fn read(&self, key: &str) -> Result<Option<String>, SecretError> {
-        let path = self.path(key)?;
-        match std::fs::read_to_string(&path) {
-            Ok(contents) => Ok(Some(contents)),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(SecretError::Read {
-                key: key.to_string(),
-                source: with_path(err, &path),
-            }),
-        }
-    }
-
-    fn path(&self, key: &str) -> Result<PathBuf, SecretError> {
         validate_key(key)?;
-        Ok(self.root.join(format!("{key}.toml")))
+        self.backend.read(key).map_err(|source| SecretError::Read {
+            key: key.to_string(),
+            source,
+        })
     }
 }
 
@@ -238,5 +283,47 @@ mod tests {
                 "{key:?} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn custom_secret_backend_round_trips_without_touching_disk() {
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+
+        #[derive(Debug, Default)]
+        struct MemoryBackend(Mutex<HashMap<String, String>>);
+
+        impl SecretBackend for MemoryBackend {
+            fn read(&self, key: &str) -> Result<Option<String>, std::io::Error> {
+                Ok(self.0.lock().unwrap().get(key).cloned())
+            }
+
+            fn write(&self, key: &str, contents: &str) -> Result<(), std::io::Error> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .insert(key.to_string(), contents.to_string());
+                Ok(())
+            }
+
+            fn delete(&self, key: &str) -> Result<(), std::io::Error> {
+                self.0.lock().unwrap().remove(key);
+                Ok(())
+            }
+        }
+
+        let backend = Arc::new(MemoryBackend::default());
+        let store = SecretStore::with_backend(backend.clone());
+
+        store.save("session/mobile", &session("tok-1")).unwrap();
+        assert_eq!(
+            store.load::<Session>("session/mobile").unwrap(),
+            Some(session("tok-1"))
+        );
+        assert!(store.exists("session/mobile").unwrap());
+
+        store.delete("session/mobile").unwrap();
+        assert_eq!(store.load::<Session>("session/mobile").unwrap(), None);
+        assert!(backend.0.lock().unwrap().is_empty());
     }
 }

@@ -26,6 +26,15 @@ impl ProviderStorage {
         Self { root, secrets }
     }
 
+    /// Use an explicit storage directory with a custom [`SecretStore`] backend
+    /// (for example an OS Keychain on mobile).
+    pub fn with_secrets(root: impl Into<PathBuf>, secrets: SecretStore) -> Self {
+        Self {
+            root: root.into(),
+            secrets,
+        }
+    }
+
     /// Resolve the storage root for a provider.
     pub fn for_provider(name: &str) -> Result<Self, StorageError> {
         if let Ok(dir) = std::env::var("CALDIR_PROVIDER_STORAGE_DIR") {

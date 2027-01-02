@@ -27,7 +27,7 @@ libdav = "0.10"
 # HTTP client and tower service stack
 http = "1"
 hyper = { version = "1", features = ["http1", "client"] }
-hyper-rustls = { version = "0.27", default-features = false, features = ["ring", "http1", "native-tokio", "tls12", "rustls-native-certs"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["ring", "http1", "native-tokio", "tls12", "rustls-native-certs", "webpki-roots"] }
 hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1"] }
 tower-http = { version = "0.6", features = ["auth", "follow-redirect"] }
 tower = "0.5"

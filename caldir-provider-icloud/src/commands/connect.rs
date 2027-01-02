@@ -6,16 +6,15 @@
 //! 2. Validate credentials, discover CalDAV endpoints, save session, return Done
 
 use anyhow::Result;
-use caldir_core::provider::ProviderStorage;
 use caldir_core::rpc::{
     Connect, ConnectResponse, ConnectStepKind, CredentialField, CredentialsData, FieldType,
 };
 use caldir_provider_caldav::caldav::ops;
 
-use crate::constants::{CALDAV_ENDPOINT, PROVIDER_NAME};
+use crate::constants::CALDAV_ENDPOINT;
 use crate::session::{Session, SessionStore};
 
-pub async fn handle(cmd: Connect) -> Result<ConnectResponse> {
+pub async fn handle(sessions: &SessionStore, cmd: Connect) -> Result<ConnectResponse> {
     // If data contains credentials, this is the submit step.
     if cmd.data.contains_key("apple_id") {
         let apple_id = cmd
@@ -38,8 +37,7 @@ pub async fn handle(cmd: Connect) -> Result<ConnectResponse> {
             &endpoints.principal_url,
             &endpoints.calendar_home_url,
         );
-        let store = SessionStore::new(ProviderStorage::for_provider(PROVIDER_NAME)?);
-        store.save(&session)?;
+        sessions.save(&session)?;
 
         return Ok(ConnectResponse::Done {
             account_identifier: Some(apple_id.to_string()),

@@ -230,16 +230,44 @@ fn parse_base_url(base_url: &str) -> Result<Uri> {
 }
 
 fn create_auth_client(username: &str, password: &str) -> Result<AuthClient> {
-    let https_connector = HttpsConnectorBuilder::new()
-        .with_native_roots()
-        .context("Failed to load native TLS roots")?
-        .https_or_http()
-        .enable_http1()
-        .build();
+    let https_connector = build_https_connector()?;
 
     let http_client = Client::builder(TokioExecutor::new()).build(https_connector);
 
     Ok(AddAuthorization::basic(http_client, username, password))
+}
+
+fn build_https_connector()
+-> Result<hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>> {
+    // On mobile (iOS/Android), `rustls-native-certs` cannot load OS root stores,
+    // so validate against Mozilla's bundled WebPKI roots instead without weakening
+    // certificate verification. Desktop builds keep OS native roots so local/enterprise
+    // CAs continue to work.
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        Ok(build_webpki_https_connector())
+    }
+
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        let connector = HttpsConnectorBuilder::new()
+            .with_native_roots()
+            .context("Failed to load native TLS roots")?
+            .https_or_http()
+            .enable_http1()
+            .build();
+        Ok(connector)
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+fn build_webpki_https_connector()
+-> hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector> {
+    HttpsConnectorBuilder::new()
+        .with_webpki_roots()
+        .https_or_http()
+        .enable_http1()
+        .build()
 }
 
 /// Resolve a relative or absolute href against a client's base URL.
@@ -457,5 +485,10 @@ mod tests {
     #[test]
     fn url_to_href_passes_through_unparseable() {
         assert_eq!(url_to_href("not a url"), "not a url");
+    }
+
+    #[test]
+    fn webpki_https_connector_initializes_cleanly() {
+        let _connector = build_webpki_https_connector();
     }
 }

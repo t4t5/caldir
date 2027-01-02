@@ -22,7 +22,7 @@ pub use error::ProviderError;
 pub use handler::{Error, Handler, Result, process_request, run_provider};
 pub use password_command::{PasswordCommand, PasswordCommandError};
 pub use registry::ProviderRegistry;
-pub use secrets::{SecretError, SecretStore};
+pub use secrets::{SecretBackend, SecretError, SecretStore};
 pub use slug::{ProviderSlug, provider_slug_from_filename};
 pub use storage::{ProviderStorage, StorageError};
 pub use transport::ProviderTransportError;

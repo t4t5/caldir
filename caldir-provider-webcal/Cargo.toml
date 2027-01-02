@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+[lib]
+name = "caldir_provider_webcal"
+path = "src/lib.rs"
+
 [[bin]]
 name = "caldir-provider-webcal"
 path = "src/main.rs"

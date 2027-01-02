@@ -31,6 +31,14 @@ impl SessionStore {
             .with_context(|| format!("iCloud session for {account_identifier} not found!"))
     }
 
+    /// Remove a saved session for `account_identifier`, if one exists.
+    pub fn delete(&self, account_identifier: &str) -> Result<()> {
+        self.storage
+            .secrets()
+            .delete(&Self::key(account_identifier))?;
+        Ok(())
+    }
+
     fn key(apple_id: &str) -> String {
         format!("session/{}", Session::slug(apple_id))
     }

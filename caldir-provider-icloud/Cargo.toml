@@ -9,6 +9,10 @@ homepage.workspace = true
 keywords = ["calendar", "icloud", "caldav", "sync"]
 categories = ["command-line-utilities"]
 
+[lib]
+name = "caldir_provider_icloud"
+path = "src/lib.rs"
+
 [[bin]]
 name = "caldir-provider-icloud"
 path = "src/main.rs"
