@@ -38,6 +38,14 @@ impl SessionStore {
             .with_context(|| format!("CalDAV session for {account_identifier} not found!"))
     }
 
+    /// Remove a saved session for `account_identifier`, if one exists.
+    pub fn delete(&self, account_identifier: &str) -> Result<()> {
+        self.storage
+            .secrets()
+            .delete(&Self::key(account_identifier))?;
+        Ok(())
+    }
+
     fn key(account_identifier: &str) -> String {
         format!("session/{}", Session::slug(account_identifier))
     }

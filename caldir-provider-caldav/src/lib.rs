@@ -27,6 +27,11 @@ impl CaldavProvider {
             sessions: SessionStore::new(storage),
         }
     }
+
+    /// Delete stored credentials for `account_identifier`, if present.
+    pub fn delete_session(&self, account_identifier: &str) -> anyhow::Result<()> {
+        self.sessions.delete(account_identifier)
+    }
 }
 
 #[async_trait]

@@ -9,12 +9,11 @@ use crate::cache::{CachedFeed, FeedCache};
 use crate::http::{self, CacheValidators, FetchOutcome};
 use crate::remote_config::WebcalRemoteConfig;
 
-pub async fn handle(cmd: ListEvents) -> Result<Vec<Event>> {
+pub async fn handle(cache: Option<&FeedCache>, cmd: ListEvents) -> Result<Vec<Event>> {
     let config = WebcalRemoteConfig::try_from(&cmd.remote)?;
     let url = http::normalize_feed_url(&config.webcal_url)?;
 
-    let cache = FeedCache::default_store();
-    let cached = cache.as_ref().and_then(|store| store.load(&url));
+    let cached = cache.and_then(|store| store.load(&url));
     let validators = cached
         .as_ref()
         .map(|entry| CacheValidators {
@@ -65,7 +64,7 @@ pub async fn handle(cmd: ListEvents) -> Result<Vec<Event>> {
 
     // Update cache only after ICS parsing succeeds so malformed responses can't
     // poison future 304s, and drop stale validators when the feed stops sending them.
-    if let (Some(store), Some(maybe_entry)) = (cache.as_ref(), fresh_entry) {
+    if let (Some(store), Some(maybe_entry)) = (cache, fresh_entry) {
         match maybe_entry {
             Some(entry) => {
                 let _ = store.save(&url, &entry);

@@ -4,11 +4,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use caldir_core::provider::ProviderStorage;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-
-use crate::constants::PROVIDER_NAME;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -25,12 +22,6 @@ pub struct FeedCache {
 }
 
 impl FeedCache {
-    pub fn default_store() -> Option<Self> {
-        ProviderStorage::for_provider(PROVIDER_NAME)
-            .ok()
-            .map(|storage| Self::new(storage.root().join("cache")))
-    }
-
     pub fn new(dir: PathBuf) -> Self {
         Self { dir }
     }

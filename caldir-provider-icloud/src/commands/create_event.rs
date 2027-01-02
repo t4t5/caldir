@@ -6,10 +6,11 @@ use caldir_core::rpc::CreateEvent;
 use caldir_provider_caldav::caldav::ops;
 
 use crate::remote_config::ICloudRemoteConfig;
+use crate::session::SessionStore;
 
-pub async fn handle(cmd: CreateEvent) -> Result<Event> {
+pub async fn handle(sessions: &SessionStore, cmd: CreateEvent) -> Result<Event> {
     let config = ICloudRemoteConfig::try_from(&cmd.remote)?;
-    let (username, password) = crate::commands::credentials(&config).await?;
+    let (username, password) = crate::commands::credentials(sessions, &config).await?;
 
     ops::create_event(
         &username,
