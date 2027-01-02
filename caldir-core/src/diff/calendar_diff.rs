@@ -17,6 +17,25 @@ impl CalendarDiff {
         sync_bases: &SyncBases,
         range: &DateRange,
     ) -> Self {
+        Self::compute_inner(local_events, remote_events, sync_bases, range, false)
+    }
+
+    pub(crate) fn compute_read_only(
+        local_events: Vec<CalendarEvent>,
+        remote_events: Vec<RemoteEvent>,
+        sync_bases: &SyncBases,
+        range: &DateRange,
+    ) -> Self {
+        Self::compute_inner(local_events, remote_events, sync_bases, range, true)
+    }
+
+    fn compute_inner(
+        local_events: Vec<CalendarEvent>,
+        remote_events: Vec<RemoteEvent>,
+        sync_bases: &SyncBases,
+        range: &DateRange,
+        read_only: bool,
+    ) -> Self {
         let (from, to) = range.query_bounds();
         let local_event_ids: HashSet<_> = local_events
             .iter()
@@ -61,7 +80,7 @@ impl CalendarDiff {
                         && event.recurrence_id.is_none()
                         && event.status != Status::Cancelled
                         && !local_event_ids.contains(&event.event_instance_id())
-                        && sync_bases.get(&event.event_instance_id()).is_none()
+                        && (read_only || sync_bases.get(&event.event_instance_id()).is_none())
                 })
                 .map(|event| event.uid.clone()),
         );
@@ -155,11 +174,11 @@ impl CalendarDiff {
                 continue;
             }
 
-            if sync_bases.get(&id).is_some() {
+            if !read_only && sync_bases.get(&id).is_some() {
                 // Remote event was in local, gone now. Delete remotely.
                 outgoing.push(EventChange::Delete(remote_event.event().clone()));
             } else {
-                // Not in local, create it!
+                // Not in local (or read-only calendar where remote is authoritative), create it!
                 incoming.push(EventChange::Create(remote_event.event().clone()));
             }
         }

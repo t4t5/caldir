@@ -53,7 +53,11 @@ impl Connection {
 
         let sync_bases = self.local().state().sync_bases();
 
-        let mut diff = CalendarDiff::compute(local_events, remote_events, sync_bases, range);
+        let mut diff = if self.read_only() {
+            CalendarDiff::compute_read_only(local_events, remote_events, sync_bases, range)
+        } else {
+            CalendarDiff::compute(local_events, remote_events, sync_bases, range)
+        };
 
         if self.read_only() {
             diff.discard_outgoing();
@@ -328,6 +332,49 @@ mod tests {
             "outgoing should be empty for read-only calendars, got {:?}",
             diff.outgoing()
         );
+    }
+
+    #[tokio::test]
+    async fn diff_restores_missing_local_event_when_read_only() {
+        let (_tmp, caldir) = test_caldir();
+        let mut calendar = caldir
+            .create_calendar("read-only-cal", Some(calendar_config(Some(true))))
+            .unwrap();
+
+        let original = test_event();
+
+        // Simulate a previously synced event whose active .ics file is now missing,
+        // while its sync base and known_event_ids entry remain intact.
+        calendar.record_sync_bases(vec![original.clone()]).unwrap();
+        assert!(calendar.events().unwrap().is_empty());
+
+        // Remote still has the event under the same UID (rescheduled, SEQUENCE incremented).
+        let mut updated = original.clone();
+        updated.summary = Some("Rescheduled Event".to_string());
+        updated.sequence = original.sequence + 1;
+
+        let mock = test_mock_provider();
+        mock.reply::<rpc::ListEvents>(vec![updated.clone()]);
+        let remote = Remote::new(mock.provider(), test_remote_params());
+
+        let mut connection = Connection::new(calendar, remote);
+        let diff = connection.diff(&DateRange::default()).await.unwrap();
+
+        assert!(
+            diff.outgoing().is_empty(),
+            "outgoing should be empty for read-only calendars, got {:?}",
+            diff.outgoing()
+        );
+        assert_eq!(
+            diff.incoming(),
+            &[EventChange::Create(updated.clone())],
+            "missing local event should be restored as an incoming create on read-only calendars"
+        );
+
+        connection.apply_incoming_diff(&diff).unwrap();
+        let restored = connection.local().events().unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].event(), &updated);
     }
 
     #[tokio::test]
